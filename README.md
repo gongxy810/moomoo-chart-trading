@@ -1,6 +1,6 @@
 # Moomoo Chart Trading Desk
 
-![python](https://img.shields.io/badge/python-3.10%2B-3776AB) ![broker](https://img.shields.io/badge/broker-Moomoo%20OpenD-ff5c8a) ![mode](https://img.shields.io/badge/default-SIMULATE%20(paper)-2ea043) ![external requests](https://img.shields.io/badge/external%20requests-none-informational)
+![python](https://img.shields.io/badge/python-3.10%2B-3776AB) ![broker](https://img.shields.io/badge/broker-Moomoo%20OpenD-ff5c8a) ![mode](https://img.shields.io/badge/default-SIMULATE%20(paper)-2ea043) ![license](https://img.shields.io/badge/license-MIT-green) ![external requests](https://img.shields.io/badge/external%20requests-none-informational)
 
 🌐 **English** | [简体中文](./README.zh-CN.md)
 
@@ -60,7 +60,7 @@ flowchart LR
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows
-pip install -r requirements.txt  # if present; needs futu-api
+pip install -r requirements.txt
 # start Moomoo OpenD (paper account), then:
 python server.py
 ```
@@ -74,3 +74,7 @@ Open <http://127.0.0.1:8766> and press **Ctrl + F5** after upgrades.
 ## Disclaimer
 
 This project is for education and research only and is **not** financial advice. Options trading is high-risk and may lose your entire premium. Fee numbers are estimates; broker statements prevail. The software is provided "as is" without warranty; you are solely responsible for any orders sent.
+
+## License
+
+Released under the [MIT License](./LICENSE) © 2026 gongxy810.

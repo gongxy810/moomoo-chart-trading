@@ -1,6 +1,6 @@
 # Moomoo 图表交易台
 
-![python](https://img.shields.io/badge/python-3.10%2B-3776AB) ![broker](https://img.shields.io/badge/broker-Moomoo%20OpenD-ff5c8a) ![mode](https://img.shields.io/badge/默认-SIMULATE(模拟盘)-2ea043) ![external requests](https://img.shields.io/badge/外部请求-无-informational)
+![python](https://img.shields.io/badge/python-3.10%2B-3776AB) ![broker](https://img.shields.io/badge/broker-Moomoo%20OpenD-ff5c8a) ![mode](https://img.shields.io/badge/默认-SIMULATE(模拟盘)-2ea043) ![license](https://img.shields.io/badge/license-MIT-green) ![external requests](https://img.shields.io/badge/外部请求-无-informational)
 
 🌐 [English](./README.md) | **简体中文**
 
@@ -60,7 +60,7 @@ flowchart LR
 ```bash
 python -m venv .venv
 .venv\Scripts\activate           # Windows
-pip install futu-api
+pip install -r requirements.txt
 # 先启动 Moomoo OpenD（模拟账户），然后：
 python server.py
 ```
@@ -74,3 +74,7 @@ python server.py
 ## 免责声明
 
 本项目仅供学习研究，**不构成投资建议**。期权交易风险极高，可能损失全部权利金。手续费为估算值，以券商账单为准。软件按“现状”提供，不作任何担保，发送的订单由您自行负责。
+
+## 许可证
+
+本项目基于 [MIT License](./LICENSE) 开源，© 2026 gongxy810。

@@ -133,16 +133,22 @@ def main():
         # fee group with the 4-tier region dropdown popped open
         pg.evaluate("document.getElementById('fee-region').scrollIntoView({block:'center'})"); time.sleep(0.4)
         pg.locator("#fee-group .ts-btn").first.click(); time.sleep(0.6)
+        pg.add_style_tag(content="#ct-modal, #ct-modal .set-group:not(#fee-group) {backdrop-filter:none !important} #ct-modal .modal-body, #ct-modal .modal-card, #ct-modal > div {background:#0d1117 !important; background-image:none !important}"); time.sleep(0.2)
         gb = pg.locator("#fee-group").bounding_box(); pb = pg.locator("#ts-pop").bounding_box()
-        y0 = gb["y"]; y1 = max(gb["y"] + gb["height"], pb["y"] + pb["height"]) + 6
-        fee = base64.b64encode(pg.screenshot(clip={"x": gb["x"], "y": y0, "width": max(gb["width"], pb["x"] + pb["width"] - gb["x"] + 6), "height": y1 - y0})).decode()
+        y0 = gb["y"]; y1 = gb["y"] + gb["height"]
+        fee = base64.b64encode(pg.screenshot(clip={"x": gb["x"], "y": y0, "width": gb["width"], "height": gb["height"]})).decode()
+        pop = base64.b64encode(pg.screenshot(clip={"x": pb["x"], "y": pb["y"], "width": pb["width"], "height": pb["height"]})).decode()
+        pop_dx, pop_dy, fee_w = pb["x"] - gb["x"], pb["y"] - y0, gb["width"]
         pg.evaluate("tsClose()"); time.sleep(0.3)
         risk = grab("#risk-group")
         pg.evaluate("document.querySelector('#guard-group').scrollIntoView({block:'start'})"); time.sleep(0.4)
         gg = pg.locator("#guard-group").bounding_box()
         guard = base64.b64encode(pg.screenshot(clip={"x": gg["x"], "y": gg["y"], "width": gg["width"], "height": min(gg["height"], 640, 1500 - gg["y"] - 4)})).decode()
-        html = ("<body style='margin:0;background:#0d1117;padding:24px;display:flex;gap:20px;align-items:flex-start;width:%dpx;overflow:hidden'>" % 1560) + "".join(
-            f"<img style='flex:1;min-width:0;width:33%;border-radius:10px' src='data:image/png;base64,{x}'>" for x in (fee, risk, guard)) + "</body>"
+        k = 1512 / 3 / fee_w  # scale of one column (css px of the composite per source px)
+        fee_html = (f"<div style='position:relative;flex:1;min-width:0'><img style='width:100%;display:block;border-radius:10px' src='data:image/png;base64,{fee}'>"
+                    f"<img style='position:absolute;left:{pop_dx / fee_w * 100:.3f}%;top:{pop_dy * k:.1f}px;width:{pb['width'] / fee_w * 100:.3f}%;border-radius:10px;box-shadow:0 8px 24px #000a' src='data:image/png;base64,{pop}'></div>")
+        html = ("<body style='margin:0;background:#0d1117;padding:24px;display:flex;gap:20px;align-items:flex-start;width:1560px;overflow:hidden'>" + fee_html
+                + "".join(f"<img style='flex:1;min-width:0;width:33%;border-radius:10px' src='data:image/png;base64,{x}'>" for x in (risk, guard)) + "</body>")
         pc = br.new_context(viewport={"width": 1600, "height": 900}, device_scale_factor=2)
         pp = pc.new_page(); pp.set_content(html); time.sleep(0.6)
         pp.screenshot(path=str(OUT / "settings-risk-fees.png"), full_page=True)
