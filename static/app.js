@@ -278,6 +278,29 @@ function setTheme(patch) {
   renderThemeControls();
 }
 
+// ---------- 副图高度: 全部窗格共享的比例 (2-View 左右一致)，持久化 ----------
+const SUBH_KEY = "desk_subh_v1";
+const SUB_MIN_RATIO = 0.10, SUB_MAX_RATIO = 0.42, SUB_MIN_PX = 70, MAIN_MIN_RATIO = 0.35, SUB_GAP = 8;
+const SUB_LAYOUT = (() => { const s = readStore(SUBH_KEY); const ok = (v) => (Number.isFinite(Number(v)) && v !== null && Number(v) > 0 && Number(v) < 1 ? Number(v) : null); return { wt: ok(s.wt), es: ok(s.es) }; })();
+const saveSubLayout = () => writeStore(SUBH_KEY, SUB_LAYOUT);
+// 返回各副图的像素高度 (已钳制: 主图 >= 35%，每个副图 10%~42% 且 >= 70px)
+function subHeights(avail, wtOn, esOn) {
+  const n = (wtOn ? 1 : 0) + (esOn ? 1 : 0);
+  if (!n || !(avail > 0)) return { wt: 0, es: 0 };
+  const def = n === 1 ? 0.27 : 0.21;
+  const lo = Math.max(SUB_MIN_RATIO, SUB_MIN_PX / avail), hi = SUB_MAX_RATIO;
+  const cl = (v) => Math.max(lo, Math.min(hi, v ?? def));
+  let rw = wtOn ? cl(SUB_LAYOUT.wt) : 0, re = esOn ? cl(SUB_LAYOUT.es) : 0;
+  const maxSum = 1 - MAIN_MIN_RATIO - (n * SUB_GAP) / avail;
+  const over = rw + re - maxSum;
+  if (over > 1e-9) {
+    const t = rw + re;
+    rw = rw ? Math.max(lo, rw - (over * rw) / t) : 0;
+    re = re ? Math.max(lo, re - (over * re) / t) : 0;
+  }
+  return { wt: Math.round(rw * avail), es: Math.round(re * avail) };
+}
+
 function createLocalCanvasChart(container, onViewChange) {
   container.innerHTML = "";
   const canvas = document.createElement("canvas");
@@ -336,14 +359,14 @@ function createLocalCanvasChart(container, onViewChange) {
     const esOn = Boolean(studies && studies.cfg.esrsi?.enabled && studies.data?.esrsi);
     const nSub = (wtOn ? 1 : 0) + (esOn ? 1 : 0);
     const avail = h - CHART_PAD_TOP - CHART_PAD_BOTTOM;
-    const subH = nSub ? Math.max(55, Math.round(avail * (nSub === 1 ? 0.27 : 0.21))) : 0;
-    const plotH = Math.max(40, avail - nSub * (subH + 8));
+    const sub = subHeights(avail, wtOn, esOn);
+    const plotH = Math.max(40, avail - sub.wt - sub.es - nSub * 8);
     const chartW = Math.max(40, w - CHART_AXIS_W);
     const firstSubTop = CHART_PAD_TOP + plotH + 8;
     meta = {
-      ...meta, w, h, chartW, plotH, padTop: CHART_PAD_TOP,
-      wtH: wtOn ? subH : 0, wtTop: firstSubTop,
-      esH: esOn ? subH : 0, esTop: wtOn ? firstSubTop + subH + 8 : firstSubTop,
+      ...meta, w, h, chartW, plotH, padTop: CHART_PAD_TOP, avail, nSub,
+      wtH: sub.wt, wtTop: firstSubTop,
+      esH: sub.es, esTop: wtOn ? firstSubTop + sub.wt + 8 : firstSubTop,
     };
     clampView();
     const n = barsData.length;
@@ -1006,14 +1029,17 @@ function createLocalCanvasChart(container, onViewChange) {
     }
   }
 
-  let rafPending = false;
+  let rafPending = false, notifyPending = false;
   function scheduleDraw(withNotify = true) {
+    if (withNotify) notifyPending = true; // 合并同一帧内的多次请求时不丢失「需要通知覆盖层」
     if (rafPending) return;
     rafPending = true;
     requestAnimationFrame(() => {
       rafPending = false;
+      const n = notifyPending;
+      notifyPending = false;
       draw();
-      if (withNotify) notify();
+      if (n) notify();
     });
   }
 
@@ -1022,6 +1048,14 @@ function createLocalCanvasChart(container, onViewChange) {
   return {
     redraw() { scheduleDraw(false); },
     plotRange() { return [meta.padTop, meta.padTop + meta.plotH]; },
+    // 副图分隔线信息: 仅包含已开启副图的分隔线 (y 为分隔缝中心)
+    subInfo() {
+      const keys = [], heights = [], dividers = [];
+      if (meta.wtH > 0) { keys.push("wt"); heights.push(meta.wtH); dividers.push({ y: meta.wtTop - 4 }); }
+      if (meta.esH > 0) { keys.push("es"); heights.push(meta.esH); dividers.push({ y: meta.esTop - 4 }); }
+      return { avail: meta.avail || 0, keys, heights, dividers, chartW: meta.chartW };
+    },
+    relayout() { draw(); notify(); },
     setBars(nextBars) {
       barsData = Array.isArray(nextBars) ? nextBars : [];
       if (studies) {
@@ -1052,10 +1086,9 @@ function createLocalCanvasChart(container, onViewChange) {
       const bmap = new Map();
       barsData.forEach((b, i) => bmap.set(b.time, i));
       const subSig = (st) => (st ? `${Boolean(st.cfg.wtx.enabled && st.data?.wtx)}|${Boolean(st.cfg.esrsi?.enabled && st.data?.esrsi)}` : "");
-      const before = subSig(studies);
       studies = { cfg, data, tmap, bmap };
       // 副图开关会改变主图高度 → 通知覆盖层 (TP/SL 线) 重新定位
-      scheduleDraw(before !== subSig(studies));
+      scheduleDraw(true); // 副图开关 / 数据到达都会改变主图高度与分隔线位置 (cfg 与旧 studies 共享引用，无法靠签名比较)
     },
     setEmas(nextEmas) {
       emaList = Array.isArray(nextEmas) ? nextEmas : [];
@@ -1335,6 +1368,7 @@ function buildPanesDOM() {
     const tvContainer = el(`pane-tv-${i}`);
     // 视口变化 (缩放/平移/尺寸) 时同步重绘持仓线、订单线与水平线
     const localChart = createLocalCanvasChart(tvContainer, () => {
+      updateSubSplits(i);
       renderPaneOverlay(i);
       renderPaneKtypeBar(i);
     });
@@ -1359,7 +1393,7 @@ function buildPanesDOM() {
       hoverSourcePane = i;
       const onFloat = Boolean(e.target.closest(".pane-float"));
       if (!dealPopupPinned && !e.target.closest(".deal-marker")) hideDealPopup();
-      if (dragSession || chartGesture || onAxis || onFloat) localChart.setCrosshair(null, null);
+      if (layoutDrag || dragSession || chartGesture || onAxis || onFloat || e.target.closest(".sub-split")) localChart.setCrosshair(null, null);
       else localChart.setCrosshair(e.clientX - rect.left, relY);
       if (dragSession || chartGesture) return;
       wrapEl.style.cursor = onAxis ? "ns-resize" : "crosshair";
@@ -1402,6 +1436,7 @@ function buildPanesDOM() {
       "wheel",
       (e) => {
         e.preventDefault();
+        if (layoutDrag) return;
         const rect = wrapEl.getBoundingClientRect();
         if (isOnAxis(e.clientX)) {
           const anchor = localChart.coordinateToPrice(e.clientY - rect.top);
@@ -1424,6 +1459,7 @@ function buildPanesDOM() {
     });
 
     wrapEl.addEventListener("mousedown", (e) => {
+      if (layoutDrag || e.target.closest(".sub-split")) return;
       if (latestState && latestState.focused_pane !== i) {
         latestState.focused_pane = i;
         applyState(latestState);
@@ -1497,6 +1533,133 @@ function buildPanesDOM() {
     bindPaneTrade(i);
   }
 }
+
+// ---------- 副图分隔线 (主图/副图、副图/副图) 拖拽 + 右侧下单面板宽度拖拽 ----------
+let layoutDrag = null; // { kind: "sub"|"desk", ... }
+function updateSubSplits(i) {
+  const wrap = el(`pane-wrap-${i}`), pane = panes[i];
+  if (!wrap || !pane?.chart?.subInfo) return;
+  const info = pane.chart.subInfo();
+  const have = [...wrap.querySelectorAll(":scope > .sub-split")];
+  while (have.length > info.dividers.length) have.pop().remove();
+  while (have.length < info.dividers.length) {
+    const d = document.createElement("div");
+    d.className = "sub-split"; d.title = "上下拖动调节副图高度，双击恢复默认";
+    d.addEventListener("mousedown", (e) => beginSubDrag(e, i, Number(d.dataset.idx)));
+    d.addEventListener("dblclick", (e) => { e.stopPropagation(); resetSubLayout(); });
+    wrap.appendChild(d);
+    have.push(d);
+  }
+  info.dividers.forEach((dv, k) => {
+    const d = have[k];
+    d.dataset.idx = String(k);
+    d.dataset.key = info.keys[k];
+    d.style.top = `${Math.round(dv.y) - 5}px`;
+    d.style.width = `${Math.round(info.chartW)}px`;
+  });
+}
+function refreshAllSubLayouts() {
+  for (const p of panes) { try { p.chart.relayout(); } catch (_) {} }
+}
+function resetSubLayout() {
+  SUB_LAYOUT.wt = null; SUB_LAYOUT.es = null;
+  saveSubLayout();
+  refreshAllSubLayouts();
+}
+function beginSubDrag(e, paneIdx, idx) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const info = panes[paneIdx].chart.subInfo();
+  layoutDrag = { kind: "sub", paneIdx, idx, startY: e.clientY, info, el: e.currentTarget };
+  e.currentTarget.classList.add("active");
+  document.body.classList.add("layout-dragging");
+  document.body.style.cursor = "ns-resize";
+  for (const p of panes) p.chart.setCrosshair(null, null);
+}
+// 拖拽: idx=0 为主图/首个副图分隔线 (上移 = 副图变高)；idx=1 为两副图之间 (总高不变，上副图随之增减)
+function applySubDrag(clientY) {
+  const g = layoutDrag, info = g.info, avail = info.avail;
+  if (!(avail > 0)) return;
+  const dy = (clientY - g.startY) / uiScale;
+  const lo = Math.max(SUB_MIN_RATIO * avail, SUB_MIN_PX), hi = SUB_MAX_RATIO * avail;
+  const n = info.keys.length, H = info.heights.slice();
+  const mainMin = MAIN_MIN_RATIO * avail;
+  const others = H.reduce((a, b) => a + b, 0) + n * SUB_GAP;
+  if (g.idx === 0) {
+    const maxByMain = avail - mainMin - (others - H[0]);
+    const h0 = Math.max(lo, Math.min(hi, maxByMain, H[0] - dy));
+    SUB_LAYOUT[info.keys[0]] = h0 / avail;
+    if (n === 2) SUB_LAYOUT[info.keys[1]] = H[1] / avail;
+  } else {
+    const S = H[0] + H[1];
+    const h0 = Math.max(Math.max(lo, S - hi), Math.min(Math.min(hi, S - lo), H[0] + dy));
+    const dFinal = h0 - H[0];
+    SUB_LAYOUT[info.keys[0]] = (H[0] + dFinal) / avail;
+    SUB_LAYOUT[info.keys[1]] = (H[1] - dFinal) / avail;
+  }
+  refreshAllSubLayouts();
+}
+function beginDeskDrag(e) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  layoutDrag = { kind: "desk", raf: 0 };
+  el("desk-split").classList.add("active");
+  document.body.classList.add("layout-dragging");
+  document.body.style.cursor = "col-resize";
+}
+const DESK_KEY = "desk_deskw_v1", DESK_DEFAULT_W = 332, DESK_MIN_W = 290, DESK_MAX_W = 520;
+function clampDeskW(w) {
+  const cap = Math.max(DESK_MIN_W, Math.min(DESK_MAX_W, (window.innerWidth / uiScale) * 0.45));
+  return Math.round(Math.max(DESK_MIN_W, Math.min(cap, w)));
+}
+function setDeskWidth(w, persist = true) {
+  const v = clampDeskW(w);
+  document.documentElement.style.setProperty("--desk-w", `${v}px`);
+  if (persist) writeStore(DESK_KEY, { w: v });
+  return v;
+}
+function redrawAllCharts() { for (const p of panes) { try { p.chart.relayout(); } catch (_) {} } }
+function installDeskSplitter() {
+  const aside = document.querySelector(".order-desk");
+  if (!aside || el("desk-split")) return;
+  const sp = document.createElement("div");
+  sp.id = "desk-split"; sp.className = "desk-split"; sp.title = "左右拖动调节下单面板宽度，双击恢复默认";
+  aside.before(sp);
+  const saved = Number(readStore(DESK_KEY).w);
+  if (saved > 0) setDeskWidth(saved, false);
+  sp.addEventListener("mousedown", beginDeskDrag);
+  sp.addEventListener("dblclick", () => { document.documentElement.style.setProperty("--desk-w", `${DESK_DEFAULT_W}px`); writeStore(DESK_KEY, { w: DESK_DEFAULT_W }); requestAnimationFrame(redrawAllCharts); });
+  window.addEventListener("resize", () => { const w = Number(readStore(DESK_KEY).w); if (w > 0) setDeskWidth(w, false); });
+}
+window.addEventListener("mousemove", (e) => {
+  if (!layoutDrag) return;
+  if (layoutDrag.kind === "sub") { applySubDrag(e.clientY); return; }
+  const x = e.clientX;
+  if (layoutDrag.raf) { layoutDrag.x = x; return; }
+  layoutDrag.x = x;
+  layoutDrag.raf = requestAnimationFrame(() => {
+    if (!layoutDrag || layoutDrag.kind !== "desk") return;
+    layoutDrag.raf = 0;
+    const ws = document.querySelector(".workspace").getBoundingClientRect();
+    setDeskWidth((ws.right - layoutDrag.x) / uiScale, false);
+    redrawAllCharts(); // 实时按 devicePixelRatio 重算全部 Canvas 尺寸并重绘
+  });
+}, true);
+window.addEventListener("mouseup", () => {
+  if (!layoutDrag) return;
+  const g = layoutDrag;
+  layoutDrag = null;
+  document.body.classList.remove("layout-dragging");
+  document.body.style.cursor = "";
+  if (g.kind === "sub") { g.el?.classList.remove("active"); saveSubLayout(); }
+  else {
+    if (g.raf) cancelAnimationFrame(g.raf);
+    el("desk-split").classList.remove("active");
+    const w = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--desk-w")) || DESK_DEFAULT_W;
+    if (g.x !== undefined) { const ws = document.querySelector(".workspace").getBoundingClientRect(); setDeskWidth((ws.right - g.x) / uiScale, true); } else setDeskWidth(w, true);
+    redrawAllCharts();
+  }
+}, true);
 
 // 全局手势: 拖拽平移 / 价格轴拉伸；小于 4px 视为单击 → 打开价格快捷菜单
 window.addEventListener("mousemove", (e) => {
@@ -1838,7 +2001,10 @@ async function switchPair(sym, tag = sym) {
   pairLoading = "";
   if (!res.ok) showLog(res.error || "载入失败", true);
   else if (!res.stale) {
-    latestState.view_count = Math.max(2, latestState.view_count || 1);
+    const wasVc = latestState.view_count || 1;
+    latestState.view_count = Math.max(2, wasVc);
+    viewPending = 0;
+    if (wasVc < 2) saveViewMode(2); // 仅当原为 1 View 时，用户主动点快捷双图按钮才切到 2 Views 并保存 (3/4 Views 保持不变)
     if (res.codes) { latestState.pane_codes = [...latestState.pane_codes]; res.codes.forEach((c, i) => { if (c) latestState.pane_codes[i] = c; }); }
     const ws = el("watchlist-select");
     if (ws) { ws.value = `US.${sym}`; el("custom-symbol-input").value = ""; }
@@ -4257,6 +4423,25 @@ function paneBars(i) {
 let lastAlertSeq = null;
 let bookVersion = 0; // 已应用的挂单状态版本
 
+// 视图模式 (1/2/3/4 Views) 持久化: 用户切换时保存，重开页面自动恢复；初始化/加载默认标的绝不覆盖
+const VIEW_KEY = "desk_views_v1";
+let viewRestored = false, viewPending = 0;
+const saveViewMode = (vc) => writeStore(VIEW_KEY, { vc });
+function restoreViewMode() {
+  if (!latestState.trd_env) return; // 尚未收到服务端状态
+  const sv = Number(readStore(VIEW_KEY).vc);
+  if (!viewRestored) {
+    viewRestored = true;
+    if (sv >= 1 && sv <= 4 && sv !== latestState.view_count) {
+      viewPending = sv;
+      apiPost("/api/set_layout", { view_count: sv });
+    }
+  }
+  if (viewPending) {
+    if (latestState.view_count === viewPending) viewPending = 0; // 服务端已同步
+    else latestState.view_count = viewPending; // 等待期间忽略旧推送，避免闪回
+  }
+}
 function applyState(state) {
   if (!state) return;
   if (state !== latestState) {
@@ -4278,6 +4463,7 @@ function applyState(state) {
         (state.positions && !state.positions.some(n => n.code === p.code && n.qty > 0)))) clearProtection(p.code);
   }
   latestState = { ...latestState, ...state };
+  restoreViewMode();
   if (state.fees && syncFeeCfg(state.fees)) feeChanged();
   if (state.guard) guardChanged();
   guardTradeEnv();
@@ -5217,6 +5403,8 @@ function bindEvents() {
     if (!latestState.pane_ktypes) latestState.pane_ktypes = ["1m", "1m", "1m", "1m"];
     for (let k = prevVc; k < vc; k++) latestState.pane_ktypes[k] = "1m";
     latestState.view_count = vc;
+    viewPending = 0;
+    saveViewMode(vc);
     if ((latestState.focused_pane || 0) >= vc) {
       latestState.focused_pane = 0;
     }
@@ -5836,7 +6024,7 @@ function renderLottoUi() {
     const pair = lt.pair;
     bar.querySelector(".lotto-msg").textContent = lt.pending
       ? "⚡ 已进入尾盘模式 — W1 / W2 有持仓或挂单，未自动切换。"
-      : `⚡ 尾盘 Lotto 模式 · ${lottoDteText(pair)} ${pair?.expiry || ""} · ${pair && !pair.inside ? "区间内无合约，取最接近 · " : ""}${lottoSymName(s.underlying)} ${lottoIsIdx(s.underlying) ? "SPXW 低价" : "远虚值低价"} Call(W1) / Put(W2) · 快跑预设 TP1 +${s.tp1_pct}% (${s.tp1_ratio}%) / TP2 +${s.tp2_pct}% / SL −${s.sl_pct}%`;
+      : `⚡ 尾盘 Lotto 模式 · ${lottoDteText(pair)} ${pair?.expiry || ""} · ${pair && !pair.inside ? "区间内无合约，取最接近 · " : ""}${lottoSymName(s.underlying)} ${lottoIsIdx(s.underlying) ? "0DTE 低价" : "远虚值低价"} Call(W1) / Put(W2) · 快跑预设 TP1 +${s.tp1_pct}% (${s.tp1_ratio}%) / TP2 +${s.tp2_pct}% / SL −${s.sl_pct}%`;
     const load = el("lotto-load-btn");
     load.classList.toggle("hidden", !lt.pending);
     load.textContent = `⚡ 已进入尾盘模式 — 点击一键加载 ${lottoIsIdx(s.underlying) ? "0DTE SPXW" : "1DTE"} Lotto 合约`;
@@ -6421,6 +6609,7 @@ window.addEventListener("DOMContentLoaded", () => {
   safeInit("bindRealModal", bindRealModal);
   safeInit("bindEvents", bindEvents);
   safeInit("installStudyToolbar", installStudyToolbar);
+  safeInit("installDeskSplitter", installDeskSplitter);
   safeInit("installChartTrading", installChartTrading);
   safeInit("installRiskUi", installRiskUi);
   safeInit("bindFeeUi", bindFeeUi);

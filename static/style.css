@@ -548,7 +548,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .dp-sell { color: var(--down); }
 
 /* ==================== 右侧下单面板 ==================== */
-.order-desk { width: 332px; flex-shrink: 0; background: var(--veil); padding: 12px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto; }
+.order-desk { width: var(--desk-w, 332px); flex-shrink: 0; background: var(--veil); padding: 12px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto; }
 .order-desk > * { flex-shrink: 0; }
 
 .tv-ticket-header { display: flex; flex-direction: column; gap: 4px; }
@@ -1174,3 +1174,15 @@ html[data-theme="light"] .study-btn[data-study].active::before { background: #16
 .study-tip .st-msg { flex: 1; min-width: 0; }
 .study-tip .btn { padding: 1px 10px; font-size: 11px; height: 22px; }
 .study-tip.hidden { display: none !important; }
+
+/* ==================== 可拖拽布局: 副图分隔线 / 下单面板宽度 ==================== */
+.sub-split { position: absolute; left: 0; height: 10px; z-index: 11; cursor: ns-resize; }
+.sub-split::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 2px; background: var(--accent, #f59e0b); opacity: 0; transition: opacity 0.12s; border-radius: 1px; }
+.sub-split:hover::after, .sub-split.active::after { opacity: 0.9; }
+.desk-split { position: relative; flex: none; width: 6px; margin: 0 -2.5px 0 -2.5px; z-index: 30; cursor: col-resize; }
+.desk-split::before { content: ""; position: absolute; left: 2.5px; top: 0; bottom: 0; width: 1px; background: var(--border); transition: background 0.12s, box-shadow 0.12s; }
+.desk-split:hover::before, .desk-split.active::before { background: var(--accent, #f59e0b); box-shadow: 0 0 0 1px var(--accent, #f59e0b); }
+body.layout-dragging { user-select: none; }
+body.layout-dragging .pane-overlay, body.layout-dragging .pane-wrap { pointer-events: none; }
+body.layout-dragging .sub-split, body.layout-dragging .desk-split { pointer-events: auto; }
+.order-desk { min-width: 290px; max-width: 520px; }

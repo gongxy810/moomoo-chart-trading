@@ -1,19 +1,76 @@
-# Moomoo Chart Trading (`moomoo-chart-trading`)
+# Moomoo Chart Trading Desk
 
-Moomoo OpenD 多窗口期权图表交易执行台。
+![python](https://img.shields.io/badge/python-3.10%2B-3776AB) ![broker](https://img.shields.io/badge/broker-Moomoo%20OpenD-ff5c8a) ![mode](https://img.shields.io/badge/default-SIMULATE%20(paper)-2ea043) ![external requests](https://img.shields.io/badge/external%20requests-none-informational)
 
-启动方式：双击 `start.bat` 或运行 `python server.py`，浏览器打开 `http://127.0.0.1:8766`。
+🌐 **English** | [简体中文](./README.zh-CN.md)
 
-`protection_state.json` 由服务自动维护，保存「成交后挂出 TP/SL」与本地止损 (模拟盘 / 实盘分开)，重启后先与券商核对再恢复。服务停止期间本地止损不会触发。
+A local, browser-based **options chart-trading desk** for Moomoo OpenD: multi-view candle charts, one-click order desk with TP/SL drag-to-modify, a full T-chain, region-accurate fees and net P&L, and built-in discipline locks. It runs on `127.0.0.1` only, loads **zero** external CDN resources, and defaults to **paper (SIMULATE)** trading.
 
-## 风控熔断 / 每日目标 / 尾盘 Lotto 模式 (第 7 轮)
+![hero](docs/assets/hero-dark-pink.png)
 
-- **账户 HUD**：净资产 (2 位小数、千分位)、今日盈亏徽章 (净资产 − 今日初始净值，含浮亏)、购买力。顶部 3px 警戒条 + 胶囊：模拟盘 = 青蓝色 `🧪 PAPER`，实盘 = 红色 `🔴 LIVE`(含账户后 4 位，呼吸发光)。
-- **风控熔断** (`risk_state.json`，按美东交易日 + REAL/SIMULATE 分开存放，原子写入，重启可恢复，跨日自动归零)：
-  - 规则 A：实盘连续 N 笔 (默认 3) 完整闭环净亏损；模拟盘需在设置中另开「模拟盘也启用」。闭环 = 持仓 0→>0 到回到 0，TP1/TP2 分批卖出合并为 1 笔。
-  - 规则 B：当日最大亏损，金额 / 账户百分比任一触及即锁定 (OR)，按 `净资产 − 今日初始净值` 计算，含浮亏；实盘与模拟盘各自独立配置。
-  - 锁定后**只拦新开仓 / 加仓 (BUY)**：后端 `place_order` 最底层 `check_risk_lockout` 返回 HTTP 403；平仓、FLATTEN、撤单、TP/本地 SL、改保护单一律放行。
-  - 设置里可改阈值、校准今日初始净值；解除需点「按新阈值重新评估」或输入 `UNLOCK` (留有记录)。
-- **每日目标进度条**：目标金额 / 百分比、距日亏上限剩余额度、今日胜负与连亏圆点，悬停显示完结交易明细。
-- **尾盘 Lotto 模式** (美东 15:30~16:00 自动开启，也可手动开关)：选 Next Expiry (绝不选当天) 的 SPY / SPX 远虚值低价 Call / Put (按流动性)，T 链以 `LOTTO` 标签高亮；W1/W2 有持仓或挂单时只提示，由用户点击加载；自动套用快跑预设 (TP1 +30%/70%、TP2 +80%、SL −35%、自动 BE、追踪 15%)，退出尾盘后恢复原 Exits 设置。
+## Screenshots
 
+All screenshots are rendered by a headless browser against a pure mock broker (demo equity $25,000; no real account, path or webhook).
+
+| | |
+|---|---|
+| ![light](docs/assets/theme-light.png)<br>**Light theme** | ![chain](docs/assets/option-chain-highlight.png)<br>**T-chain, ±45 strikes, ATM centered** |
+| ![lotto](docs/assets/eod-lotto-mode.png)<br>**EOD Lotto mode (SPXW 0DTE)** | ![settings](docs/assets/settings-risk-fees.png)<br>**Fees, risk breakers & discipline locks** |
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Multi-view layout & memory | 1/2/3/4-View layouts; view mode, theme, indicators persist across restarts |
+| Draggable panes | Drag the sub-pane divider (shared by all panes, double-click to reset) and the right order-desk width |
+| Symbols & option chain | SPX / SPY / QQQ / IWM switcher; T-chain with ±45 / ±80 / All strikes, ATM auto-centering, `⌖` back-to-ATM |
+| DTE presets & EOD Lotto | DTE presets; 15:30–16:00 ET Lotto mode: SPXW 0DTE < $1.20 or ETF 1DTE, close-clock countdown, pre-order reminder |
+| Runner SL & anti-wick chase | Three-stage Runner stop (initial → break-even → trailing); marketable-limit three-hop chase instead of naked market orders |
+| Breakers & discipline locks | Daily max-loss / consecutive-loss breakers (lock BUY, allow SELL), no-short ban, 10 s close lock, fat-finger caps |
+| Four-region fees | US resident / non-resident / CA / HK fee engine, CBOE surcharge (SPXW $0.14 vs SPX $0.21), net P&L everywhere |
+
+### Runner stop-loss state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> INITIAL: entry filled, SL armed
+    INITIAL --> BE_PROTECTED: TP1 hit / price >= trigger
+    BE_PROTECTED --> TRAILING: trailing activation reached
+    TRAILING --> TRAILING: new high -> stop steps up (ticks)
+    INITIAL --> [*]: SL hit
+    BE_PROTECTED --> [*]: break-even stop hit
+    TRAILING --> [*]: trailing stop hit
+```
+
+### Anti-wick three-hop chase
+
+```mermaid
+flowchart LR
+    A[Exit signal] --> B[Hop 1: marketable limit<br/>bid - slip guard]
+    B -- not filled --> C[Hop 2: +800 ms<br/>re-price, wider]
+    C -- not filled --> D[Hop 3: +1800 ms<br/>final aggressive limit]
+    D -- not filled --> E[Alert, cancel 100 ms interval + 300 ms wait]
+    B -- filled --> F((Done))
+    C -- filled --> F
+    D -- filled --> F
+```
+
+## Quick Start
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+pip install -r requirements.txt  # if present; needs futu-api
+# start Moomoo OpenD (paper account), then:
+python server.py
+```
+
+Open <http://127.0.0.1:8766> and press **Ctrl + F5** after upgrades.
+
+> **Note:** new downloads start with the four indicators (BB·Hull, Volume, WT_X, ES Stoch RSI) **OFF**. Click the indicator chips in the top bar (red = off, green = on) or use "Enable all" in the first-run tip.
+
+`config.py` defaults to `TRD_ENV = "SIMULATE"`. Do not point it at a real account unless you fully understand the risks.
+
+## Disclaimer
+
+This project is for education and research only and is **not** financial advice. Options trading is high-risk and may lose your entire premium. Fee numbers are estimates; broker statements prevail. The software is provided "as is" without warranty; you are solely responsible for any orders sent.
