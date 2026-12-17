@@ -1,0 +1,16 @@
+protection_state.json
+protection_state.json.corrupt-*
+risk_state.json
+risk_state.json.corrupt-*
+*.tmp
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+tests/*.png

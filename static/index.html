@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-accent="rose">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moomoo Chart Trading</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect x=%222%22 y=%222%22 width=%2260%22 height=%2260%22 rx=%2215%22 fill=%22%2310141E%22/%3E%3Crect x=%223%22 y=%223%22 width=%2258%22 height=%2258%22 rx=%2214%22 fill=%22none%22 stroke=%22%235865F2%22 stroke-opacity=%22.7%22 stroke-width=%222%22/%3E%3Cg stroke-width=%223%22 stroke-linecap=%22round%22%3E%3Cpath d=%22M18 30v22M46 14v24%22 stroke=%22%2322C55E%22/%3E%3Cpath d=%22M32 22v24%22 stroke=%22%23F43F5E%22/%3E%3C/g%3E%3Crect x=%2213%22 y=%2235%22 width=%2210%22 height=%2212%22 rx=%222%22 fill=%22%2322C55E%22/%3E%3Crect x=%2227%22 y=%2227%22 width=%2210%22 height=%2213%22 rx=%222%22 fill=%22%23F43F5E%22/%3E%3Crect x=%2241%22 y=%2218%22 width=%2210%22 height=%2214%22 rx=%222%22 fill=%22%2322C55E%22/%3E%3Cpath d=%22M10 27 24 18l10 4L53 9%22 fill=%22none%22 stroke=%22%23A5B4FC%22 stroke-width=%223.5%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E" />
+  <script>try { const t = JSON.parse(localStorage.getItem("desk_theme_v1")) || {}; if (t.mode) document.documentElement.dataset.theme = t.mode; if (t.accent) document.documentElement.dataset.accent = t.accent; } catch (_) {}</script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body class="num-crisp">
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="dot" id="conn-dot"></span>
+        <span class="title">CHART TRADING</span>
+        <span class="brand-sub">MOOMOO</span>
+      </div>
+
+      <!-- View 切换器 (支持 1 / 2 / 3 / 4 个独立标签与窗格) -->
+      <div class="view-switcher" title="切换同时打开的期权图表窗口数量 (1-4个)">
+        <select id="view-count-select">
+          <option value="1">1 View (单图)</option>
+          <option value="2" selected>2 Views (双图)</option>
+          <option value="3">3 Views (三图)</option>
+          <option value="4">4 Views (四宫格)</option>
+        </select>
+      </div>
+
+      <div class="symbol-bar">
+        <select id="watchlist-select" title="自选标的一键切换">
+          <optgroup label="指数与 ETF">
+            <option value="US.SPY" selected>SPY · SPDR 标普500 ETF</option>
+            <option value="US.QQQ">QQQ · 纳指100 ETF</option>
+            <option value="US.SPX">SPX · 标普500指数 (含SPXW)</option>
+            <option value="US.NDX">NDQ · 纳斯达克100指数</option>
+            <option value="US.IWM">IWM · 罗素2000 ETF</option>
+            <option value="US.VIX">VIX · 恐慌指数</option>
+          </optgroup>
+          <optgroup label="自选个股">
+            <option value="US.TSLA">TSLA · 特斯拉</option>
+            <option value="US.AAPL">AAPL · 苹果</option>
+            <option value="US.AMZN">AMZN · 亚马逊</option>
+            <option value="US.META">META · Meta Platforms</option>
+            <option value="US.GOOG">GOOG · 谷歌 C</option>
+            <option value="US.MSFT">MSFT · 微软</option>
+            <option value="US.INTC">INTC · 英特尔</option>
+            <option value="US.AMD">AMD · AMD</option>
+            <option value="US.IGV">IGV · 北美科技软件 ETF</option>
+            <option value="US.MU">MU · 美光科技</option>
+            <option value="US.SNDK">SNDK · 闪迪 Sandisk</option>
+            <option value="US.NOW">NOW · ServiceNow</option>
+            <option value="US.NVDA">NVDA · 英伟达</option>
+          </optgroup>
+        </select>
+        <input type="text" id="custom-symbol-input" placeholder="输入如 NVDA" />
+        <button type="button" class="btn btn-secondary" id="open-chain-btn" title="T 型期权链: 为当前窗口选择合约"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h11M8 3.5v9"/></svg>T型期权链</button>
+        <button type="button" class="btn btn-secondary" id="diag-btn" title="检测 OpenD 连接、期权链与账户状态"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3l2-4.5 2.5 9L11.5 8H14"/></svg>检测连接</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="account-pill" id="account-balance-pill" title="当前账户资产/购买力">Paper Trading</div>
+      <div class="env-switch-group" title="Paper (模拟盘) / LIVE (实盘) 分段开关，默认模拟盘">
+        <button type="button" class="env-btn active" id="btn-env-sim" data-env="SIMULATE">Paper Trading</button>
+        <button type="button" class="env-btn" id="btn-env-real" data-env="REAL">实盘账户</button>
+      </div>
+      <button type="button" class="btn btn-secondary" id="sync-btn" title="同步账户持仓与挂单"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6.5A5.3 5.3 0 0 0 3.6 5M3 9.5A5.3 5.3 0 0 0 12.4 11M3.2 2.4V5h2.6M12.8 13.6V11h-2.6"/></svg>同步</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 左侧主区：多 View 标签条 + 1~4 图表网格 -->
+    <section class="left-main">
+      <div class="view-tabs-strip" id="view-tabs-strip"></div>
+      <div class="panes-grid views-1" id="panes-grid"></div>
+    </section>
+
+    <aside class="order-desk">
+      <div class="tv-ticket-header">
+        <div class="tv-sym-row">
+          <div class="tv-sym-left">
+            <span class="focused-tag" id="focused-pane-badge">W1</span>
+            <span class="tv-contract-name" id="focused-code-label">未选择合约</span>
+          </div>
+          <button type="button" class="btn-link" id="focused-chain-btn">换合约 ▾</button>
+        </div>
+        <div class="focused-pnl" id="focused-pnl-text">当前合约无持仓</div>
+      </div>
+
+      <div class="tv-bidask-split">
+        <button type="button" class="tv-side-box sell" id="ticket-sell-box" title="点击切换为卖出方向并填入 Bid 价格">
+          <div class="side-top">
+            <span>Sell</span>
+            <span class="side-vol" id="q-bid-vol">x0</span>
+          </div>
+          <div class="side-price" id="q-bid">--</div>
+        </button>
+
+        <div class="tv-spread-badge" id="q-spread" title="当前买卖价差">--</div>
+
+        <button type="button" class="tv-side-box buy active" id="ticket-buy-box" title="点击切换为买入方向并填入 Ask 价格">
+          <div class="side-top">
+            <span class="side-vol" id="q-ask-vol">x0</span>
+            <span>Buy</span>
+          </div>
+          <div class="side-price" id="q-ask">--</div>
+        </button>
+      </div>
+
+      <div class="mid-quick-bar">
+        <span>MID 中间价: <strong id="q-mid">--</strong></span>
+        <div class="mid-quick-btns">
+          <button type="button" class="mini-pill-btn" id="fill-bid-btn">填 Bid</button>
+          <button type="button" class="mini-pill-btn" id="fill-mid-btn">填 Mid</button>
+          <button type="button" class="mini-pill-btn" id="fill-ask-btn">填 Ask</button>
+        </div>
+      </div>
+
+      <div class="tv-type-tabs" id="order-type-tabs">
+        <button type="button" class="tv-tab" data-otype="MARKET">Market</button>
+        <button type="button" class="tv-tab active" data-otype="NORMAL">Limit</button>
+        <button type="button" class="tv-tab" data-otype="STOP">Stop</button>
+      </div>
+
+      <div class="tv-field-block" id="price-field-block">
+        <div class="tv-field-label-row">
+          <span id="price-field-label">Price</span>
+          <span class="tick-hint" id="price-offset-label">Ask + 0</span>
+        </div>
+        <div class="tv-dual-input">
+          <button type="button" class="step-btn" id="price-minus-btn">−</button>
+          <input type="number" id="ticket-price-input" step="0.01" min="0.01" placeholder="0.00" />
+          <button type="button" class="step-btn" id="price-plus-btn">+</button>
+          <button type="button" class="swap-btn" id="price-mode-toggle" title="切换价格 / 相对盘口 Ticks">⇄</button>
+          <span class="dual-right-tag" id="price-ticks-tag">0 ticks</span>
+        </div>
+      </div>
+
+      <div class="tv-field-block">
+        <div class="tv-field-label-row">
+          <span>Units (张数)</span>
+          <div class="qty-presets">
+            <button type="button" class="qty-chip" data-qty="1">1</button>
+            <button type="button" class="qty-chip" data-qty="2">2</button>
+            <button type="button" class="qty-chip" data-qty="5">5</button>
+            <button type="button" class="qty-chip" data-qty="10">10</button>
+          </div>
+        </div>
+        <div class="tv-dual-input">
+          <button type="button" class="step-btn" id="qty-minus-btn">−</button>
+          <input type="number" id="qty-input" value="1" min="1" max="10" />
+          <button type="button" class="step-btn" id="qty-plus-btn">+</button>
+          <span class="swap-btn static">⇄</span>
+          <span class="dual-right-tag" id="total-usd-tag">$0.00 USD</span>
+        </div>
+        <div class="fee-est-line" id="fee-est-line"></div>
+        <div class="risk-size-row" id="risk-size-row">
+          <label class="risk-lab"><input type="checkbox" id="risk-on-chk"> 单笔最大风险 $</label>
+          <input type="number" id="risk-usd-input" min="1" step="10" aria-label="单笔最大风险美元">
+          <button type="button" class="btn btn-secondary hidden" id="risk-fill-btn" title="按 Entry 与 SL 价差填入安全最大张数">填入 -- 张</button>
+          <span class="risk-warn" id="risk-warn"></span>
+        </div>
+        <div class="tv-info-strip">
+          <span>Tick value (每跳价值)</span>
+          <strong id="tick-value-tag">$1.00 USD</strong>
+        </div>
+      </div>
+
+      <div class="tv-accordion">
+        <button type="button" class="tv-acc-header" id="exits-acc-toggle">
+          <span>Exits (止盈 / 止损)</span>
+          <span id="exits-acc-arrow">⌃</span>
+        </button>
+
+        <div class="tv-acc-body" id="exits-acc-body">
+          <div class="dte-row">
+            <span id="dte-text">按到期日套用止盈止损</span>
+            <button type="button" class="dte-badge" id="dte-badge" title="点击重新套用预设">--</button>
+          </div>
+          <div class="exit-item">
+            <div class="exit-top-row">
+              <select id="tp-mode-select" class="exit-mode-sel">
+                <option value="PCT" selected>TP1 %</option>
+                <option value="PRICE">TP1 price</option>
+                <option value="TICKS">TP1 ticks</option>
+              </select>
+              <span class="exit-alloc">占比 <input type="number" id="tp1-ratio-input" value="80" min="1" max="100" step="5" />% <b id="tp1-alloc-tag"></b></span>
+              <label class="tv-switch">
+                <input type="checkbox" id="tp-enabled-chk" />
+                <span class="tv-slider"></span>
+              </label>
+            </div>
+            <div class="tv-dual-input compact">
+              <input type="number" id="tp-val-input" value="30" step="1" min="0.01" />
+              <span class="swap-btn static">⇄</span>
+              <span class="dual-right-tag profit-txt" id="tp-preview-tag">--</span>
+            </div>
+          </div>
+
+          <div class="exit-item" id="tp2-item">
+            <div class="exit-top-row">
+              <select id="tp2-mode-select" class="exit-mode-sel">
+                <option value="PCT" selected>TP2 Runner %</option>
+                <option value="PRICE">TP2 Runner price</option>
+                <option value="TICKS">TP2 Runner ticks</option>
+              </select>
+              <span class="exit-alloc"><b id="tp2-alloc-tag"></b></span>
+              <label class="tv-switch">
+                <input type="checkbox" id="tp2-enabled-chk" />
+                <span class="tv-slider"></span>
+              </label>
+            </div>
+            <div class="tv-dual-input compact">
+              <input type="number" id="tp2-val-input" value="100" step="1" min="0.01" />
+              <span class="swap-btn static">⇄</span>
+              <span class="dual-right-tag profit-txt" id="tp2-preview-tag">--</span>
+            </div>
+          </div>
+
+          <div class="exit-item">
+            <div class="exit-top-row">
+              <select id="sl-mode-select" class="exit-mode-sel">
+                <option value="PCT" selected>Stop loss %</option>
+                <option value="PRICE">Stop loss price</option>
+                <option value="TICKS">Stop loss ticks</option>
+              </select>
+              <label class="tv-switch">
+                <input type="checkbox" id="sl-enabled-chk" />
+                <span class="tv-slider"></span>
+              </label>
+            </div>
+            <div class="tv-dual-input compact">
+              <input type="number" id="sl-val-input" value="20" step="1" min="0.01" />
+              <span class="swap-btn static">⇄</span>
+              <span class="dual-right-tag loss-txt" id="sl-preview-tag">--</span>
+            </div>
+          </div>
+
+          <div class="tv-info-strip">
+            <span>Risk / Reward (盈亏比)</span>
+            <strong id="rr-ratio-tag">1.50</strong>
+          </div>
+
+          <div class="exit-actions-row">
+            <button type="button" class="btn-link" id="add-level-btn">全部启用 TP1 · TP2 · SL</button>
+            <button type="button" class="btn btn-bracket" id="attach-bracket-btn">挂到当前持仓</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tv-accordion">
+        <button type="button" class="tv-acc-header" id="extra-acc-toggle">
+          <span>Extra settings</span>
+          <span id="extra-acc-arrow">⌃</span>
+        </button>
+        <div class="tv-acc-body" id="extra-acc-body">
+          <div class="extra-field">
+            <label for="tif-select">Time in force</label>
+            <select id="tif-select">
+              <option value="DAY" selected>Day (当日有效)</option>
+              <option value="GTC">GTC (撤销前有效)</option>
+            </select>
+          </div>
+          <label class="rth-checkbox-row">
+            <input type="checkbox" id="rth-chk" />
+            <span>Fill outside RTH (允许盘前盘后成交)</span>
+          </label>
+        </div>
+      </div>
+
+      <button type="button" class="btn tv-submit-btn buy" id="main-submit-btn">
+        <span class="submit-main-txt" id="submit-main-txt">Buy</span>
+        <span class="submit-sub-txt" id="submit-sub-txt">1 Contract @ LIMIT</span>
+      </button>
+
+      <div class="quick-scalp-strip">
+        <div class="exec-grid-3">
+          <button type="button" class="btn btn-buy" data-side="BUY" data-mode="BID">买 @ Bid</button>
+          <button type="button" class="btn btn-buy-mid" data-side="BUY" data-mode="MID">买 @ Mid</button>
+          <button type="button" class="btn btn-buy-ask" data-side="BUY" data-mode="ASK">买 @ Ask</button>
+        </div>
+        <div class="exec-grid-2">
+          <button type="button" class="btn btn-sell-mid" data-side="SELL" data-mode="MID">卖 @ Mid</button>
+          <button type="button" class="btn btn-sell" data-side="SELL" data-mode="BID">卖 @ Bid</button>
+        </div>
+        <button type="button" class="btn btn-flatten" id="flatten-btn"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.8 3.8 9H7.6L7 14.2 12.2 7H8.4z"/></svg>超价全平 &amp; 撤单 (FLATTEN)</button>
+        <div class="hotkey-hint">快捷键: <kbd>Alt</kbd>+<kbd>F</kbd>/<kbd>X</kbd> 市价全平并撤单 · <kbd>Alt</kbd>+<kbd>M</kbd> 按当前方向/张数市价成交</div>
+      </div>
+
+      <div class="card orders-card">
+        <div class="card-title">当前合约活跃挂单</div>
+        <div id="active-orders-list" class="orders-list">
+          <div class="empty-tip">暂无活跃挂单</div>
+        </div>
+      </div>
+
+      <div class="card acct-card">
+        <div class="acct-tabs-row">
+          <div class="acct-tabs">
+            <button type="button" class="acct-tab active" data-tab="pos">持仓 (<span id="pos-count">0</span>)</button>
+            <button type="button" class="acct-tab" data-tab="ord">订单 (<span id="ord-count">0</span>)</button>
+          </div>
+          <span class="pos-env-tag" id="pos-env-tag">模拟</span>
+        </div>
+
+        <div class="acct-pane" id="acct-pane-pos">
+          <div class="acct-toolbar">
+            <span class="pos-total" id="pos-total-pnl" title="持仓盈亏合计">--</span>
+            <div class="seg-mini" id="pos-view-toggle" title="切换列视图">
+              <button type="button" class="active" data-view="A">市值/数量 · 现价/成本</button>
+              <button type="button" data-view="B">今日盈亏 · 持仓占比</button>
+            </div>
+          </div>
+          <div class="pos-head" id="pos-head"></div>
+          <div id="positions-list" class="positions-list">
+            <div class="empty-tip">暂无持仓</div>
+          </div>
+        </div>
+
+        <div class="acct-pane hidden" id="acct-pane-ord">
+          <div class="acct-toolbar">
+            <div class="seg-mini" id="ord-filter">
+              <button type="button" class="active" data-f="ALL">全部</button>
+              <button type="button" data-f="ACTIVE">活跃</button>
+              <button type="button" data-f="FILLED">已成交</button>
+              <button type="button" data-f="CANCELLED">已撤/失败</button>
+            </div>
+            <div class="seg-mini" id="ord-range">
+              <button type="button" class="active" data-days="0">今日</button>
+              <button type="button" data-days="7">近7日</button>
+            </div>
+          </div>
+          <div id="orders-all-list" class="orders-all-list">
+            <div class="empty-tip">暂无订单</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card log-card">
+        <div class="card-title">执行反馈与诊断</div>
+        <div id="toast-log" class="toast-log">等待指令...</div>
+      </div>
+    </aside>
+  </main>
+
+  <div class="price-ctx-menu hidden" id="price-ctx-menu"></div>
+
+  <div class="modal-backdrop hidden" id="chain-modal">
+    <div class="tchain-dialog">
+      <div class="tchain-header">
+        <div class="tchain-spot-info">
+          <span class="tchain-sym" id="tc-sym">QQQ</span>
+          <span class="tchain-name" id="tc-name">纳指100 ETF</span>
+          <span class="tchain-spot" id="tc-spot">--</span>
+          <span class="tchain-chg" id="tc-chg">--</span>
+          <span class="tchain-target-badge" id="tc-target-pane">加载到: 窗口 1</span>
+        </div>
+        <div class="tchain-stats">
+          <span>平均 IV <strong id="tc-iv">--</strong></span>
+          <span>P/C 成交量比 <strong id="tc-pcr">--</strong></span>
+          <button type="button" class="btn-close-modal" id="close-chain-modal">✕</button>
+        </div>
+      </div>
+
+      <div class="tchain-toolbar">
+        <div class="tc-quick-tickers" id="tc-quick-tickers"></div>
+        <div class="tc-filters">
+          <div class="seg-group" id="tc-side-filter">
+            <button type="button" class="seg-btn active" data-val="ALL">全部</button>
+            <button type="button" class="seg-btn" data-val="CALL">看涨</button>
+            <button type="button" class="seg-btn" data-val="PUT">看跌</button>
+          </div>
+          <div class="seg-group" id="tc-money-filter">
+            <button type="button" class="seg-btn active" data-val="ALL">全部</button>
+            <button type="button" class="seg-btn" data-val="ITM">价内</button>
+            <button type="button" class="seg-btn" data-val="OTM">价外</button>
+          </div>
+          <button type="button" class="tc-pick-tag" id="tc-pick-tag" title="点击修改筛选条件"></button>
+          <select id="tc-expiry-select" title="选择期权到期日"></select>
+          <div class="seg-group tc-range" id="tc-range" title="行权价档数范围 (ATM 上下各 N 档)">
+            <button type="button" class="seg-btn" data-val="25">±25档</button>
+            <button type="button" class="seg-btn active" data-val="45">±45档</button>
+            <button type="button" class="seg-btn" data-val="80">±80档</button>
+            <button type="button" class="seg-btn" data-val="all">全部</button>
+          </div>
+          <span class="tc-count num-crisp" id="tc-count"></span>
+          <button type="button" class="btn btn-secondary" id="tc-atm-btn" title="滚动回当前价对应的 ATM 平值行">⌖ 回到 ATM</button>
+          <button type="button" class="btn btn-secondary" id="tc-refresh-btn">刷新报价</button>
+        </div>
+      </div>
+
+      <div class="tchain-table-wrap">
+        <table class="tchain-table">
+          <thead>
+            <tr>
+              <th class="col-call">买入价</th>
+              <th class="col-call">卖出价</th>
+              <th class="col-call">中间价</th>
+              <th class="col-call">最新价</th>
+              <th class="col-call">涨跌幅</th>
+              <th class="col-strike">行权价</th>
+              <th class="col-put">买入价</th>
+              <th class="col-put">卖出价</th>
+              <th class="col-put">中间价</th>
+              <th class="col-put">最新价</th>
+              <th class="col-put">涨跌幅</th>
+            </tr>
+          </thead>
+          <tbody id="tchain-tbody">
+            <tr><td colspan="11" class="tc-loading">点击加载期权链实时报价...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="ema-modal">
+    <div class="ema-dialog">
+      <div class="ema-header">
+        <span>EMA 指标设置 (<strong id="ema-pane-title">窗口 1</strong>)</span>
+        <div class="ema-header-actions">
+          <button type="button" class="btn-link" id="ema-reset-btn" title="恢复默认 EMA 样式">重置</button>
+          <button type="button" class="btn-close-modal" id="close-ema-modal">✕</button>
+        </div>
+      </div>
+      <div class="ema-body">
+        <div class="ema-section-title">样式与周期 (勾选启用，修改数字即时重算)</div>
+        <div id="ema-rows-container" class="ema-rows"></div>
+      </div>
+      <div class="ema-footer">
+        <button type="button" class="btn btn-primary" id="save-ema-btn">应用到当前窗口</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="real-modal">
+    <div class="ema-dialog">
+      <div class="ema-header">
+        <span class="real-title">🔴 切换至实盘账户 (LIVE TRADING)</span>
+        <button type="button" class="btn-close-modal" id="close-real-modal">✕</button>
+      </div>
+      <div class="ema-body">
+        <p class="real-desc">⚠ 切换后所有下单、拖拽改单与平仓指令将作用于<strong>真实资金账户 (真金白银)</strong>。请再次确认当前环境。</p>
+        <div class="real-tip">GUI 版 OpenD 需先在 OpenD 窗口右上角手动解锁交易，此处可留空直接确认切换。</div>
+        <label class="real-label" for="real-unlock-pwd">交易密码 (仅命令行版 OpenD 需要；GUI 版请留空)</label>
+        <input type="password" id="real-unlock-pwd" placeholder="可留空直接切换" />
+      </div>
+      <div class="ema-footer">
+        <button type="button" class="btn btn-secondary" id="cancel-real-btn">取消</button>
+        <button type="button" class="btn btn-sell" id="confirm-real-btn">🔴 确认切换实盘 (LIVE)</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
