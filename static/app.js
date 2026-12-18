@@ -4125,13 +4125,16 @@ function dealFeeInfo(d) {
   const ledger = latestState.risk?.deal_fees || {};
   const e = ledger[d.order_id];
   let sellFee, src;
-  if (e && e.qty > 0) { sellFee = e.fee * (Number(d.qty) / e.qty); src = e.verified ? "已复验" : "预估"; }
+  const real = curTrdEnv().toUpperCase() === "REAL";
+  const srcOf = (x) => (x.verified ? "API 实扣" : real && x.source !== "ESTIMATED" ? "API 结算中..." : "预估");
+  if (e && e.qty > 0) { sellFee = e.fee * (Number(d.qty) / e.qty); src = srcOf(e); }
+  else if (real) { sellFee = 0; src = "API 结算中..."; }  // 实盘不用本地预估冒充账单
   else { sellFee = calcOrderFee("SELL", d.qty, d.price, d.code).total; src = "预估"; }
   if (d.side !== "SELL") return { fee: sellFee, src };
   const buys = Object.values(ledger).filter((x) => x.code === d.code && x.side === "BUY" && x.qty > 0);
   const bq = buys.reduce((a, x) => a + x.qty, 0), bf = buys.reduce((a, x) => a + x.fee, 0);
-  const buyPer = bq > 0 ? bf / bq : calcOrderFee("BUY", 1, d.price, d.code).total;
-  return { fee: sellFee + buyPer * Number(d.qty), src: buys.length && !buys.every((x) => x.verified) ? "预估" : src };
+  const buyPer = bq > 0 ? bf / bq : real ? 0 : calcOrderFee("BUY", 1, d.price, d.code).total;
+  return { fee: sellFee + buyPer * Number(d.qty), src: buys.length && !buys.every((x) => x.verified) ? (real ? "API 结算中..." : "预估") : src };
 }
 
 function showDealPopup(deals, anchor) {
@@ -4781,9 +4784,10 @@ function renderPositionsPanel() {
   const closedHtml = () => {
     if (!closedList.length) return "";
     const pcc = (v) => (Number(v) > 0 ? "profit" : Number(v) < 0 ? "loss" : "");
+    const closedFeeSrc = curTrdEnv().toUpperCase() !== "REAL" ? "预估" : rk.fee_pending > 0 ? "API 结算中..." : rk.fee_status === "verified" ? "API 实扣" : "预估";
     return `<div class="pos-closed-head">今日已平仓 (${closedList.length})</div>` + closedList.map((p) => {
       const op = optionParts(p.code), gross = Number(p.today_pl_val ?? p.pl_val) || 0, fee = Number(feeBy[p.code] || 0), net = gross - fee;
-      return `<div class="pos-row closed" data-code="${p.code}" title="已清仓 · 今日净收益 = 毛盈亏 − 手续费(${rk.fee_status === "verified" ? "已复验" : "预估"})">
+      return `<div class="pos-row closed" data-code="${p.code}" title="已清仓 · 今日净收益 = 毛盈亏 − 手续费(${closedFeeSrc})">
         <span class="pos-sym">${op.title}<em>${op.sub}</em></span>
         <span class="pos-num ${pcc(gross)}">毛 ${fmtNum(gross, true)}</span><span class="pos-num fee-neg">${fee ? `费 ${money(-fee)}` : "费 $0.00"}</span><span class="pos-num ${pcc(net)}">净 ${fmtNum(net, true)}</span></div>`;
     }).join("");
@@ -5827,7 +5831,7 @@ function renderAccountHud() {
   const net = Number(rk.net_pnl ?? rk.daily_pnl) || 0;
   const cls = !has ? "flat" : net >= 0 ? "up" : "down";
   const fst = rk.fee_status || "est", region = rk.region || feeCfg.region;
-  const ftag = env === "REAL" ? (fst === "warn" ? `${region} · 偏差 ⚠` : fst === "verified" ? `${region} · 已复验 ✓` : rk.fee_orders ? `${region} · 复验中...` : `${region} · 预估`) : `${region} · 预估`;
+  const ftag = env === "REAL" ? (rk.fee_pending > 0 ? "API 结算中..." : fst === "warn" ? "API 实扣 · 偏差 ⚠" : fst === "verified" ? "API 实扣 ✓" : rk.fee_orders ? "预估 (API 不可用)" : "API 实扣") : `${region} · 预估`;
   pill.innerHTML = `<div class="hud-card">
     <span class="hud-eq"><small>净资产 Net Equity</small><b id="hud-eq-val">${money(acc.total_assets)}</b></span>
     <span class="hud-pair" id="hud-pair">
@@ -5843,15 +5847,16 @@ function feeCardHtml(rk) {
   const env = curTrdEnv().toUpperCase(), real = env === "REAL", region = rk.region || feeCfg.region, p = rk.fee_parts || {};
   const row = (k, v, cls = "") => `<div class="tip-row"><span>${k}</span><b class="${cls}">${v}</b></div>`;
   const warn = (rk.fee_warnings || []).map((w) => `<div class="fee-warn-line">${w}</div>`).join("");
-  return `<div class="tip-title">今日对账 · ${real ? "实盘" : `[${region} · 模拟按区计算]`} (${rk.date || ""} ET)</div>
+  const srcLine = real ? `<div class="tip-sub fee-src ${rk.fee_pending > 0 ? "pending" : rk.fee_status === "verified" ? "verified" : ""}">手续费来源：${rk.fee_pending > 0 ? `API 结算中... (${rk.fee_pending} 笔刚成交订单 order_fee_query 暂未落账，暂按 $0 计，+3s/+15s/+60s 自动重查)` : rk.fee_status === "est" && rk.fee_orders ? "预估 (order_fee_query 不可用，已降级为本地估算)" : "API 实扣 (OpenD order_fee_query · 券商账单)"}</div>` : "";
+  return `<div class="tip-title">今日对账 · ${real ? "实盘" : `[${region} · 模拟按区计算]`} (${rk.date || ""} ET)</div>${srcLine}
     ${row("今日毛收益 (Gross P&L)", money(rk.gross_pnl, true), (rk.gross_pnl || 0) < 0 ? "down" : "up")}
     ${row("今日总手续费 (Total Fees)", money(-Math.abs(rk.total_fees || 0)), "fee-neg")}
     <div class="tip-sub">佣金 $${(p.commission || 0).toFixed(2)} · 平台费 $${(p.platform || 0).toFixed(2)} · 合约费 $${(p.contract || 0).toFixed(2)} · 交收费 $${(p.settlement || 0).toFixed(2)} · 交易所费 $${(p.exchange || 0).toFixed(2)} · 监管规费 $${(p.regulatory || 0).toFixed(2)}${p.other ? ` · 其他 $${p.other.toFixed(2)}` : ""}</div>
     <div class="tip-sep"></div>
     ${row("今日净收益 (Net P&L)", money(rk.net_pnl, true), (rk.net_pnl || 0) < 0 ? "down" : "up")}
     <div class="tip-sub">毛收益 ${money(rk.gross_pnl, true)} − 手续费 $${Math.abs(rk.total_fees || 0).toFixed(2)} = 净收益 ${money(rk.net_pnl, true)}</div>
-    ${real ? `<div class="tip-sep"></div>${row("已复验订单", `${rk.fee_verified || 0}/${rk.fee_orders || 0} 笔`)}${row("预估 vs 实扣偏差", money(rk.fee_diff_total || 0, true))}
-      <button type="button" class="btn btn-secondary" id="fee-verify-btn">立即复验</button>`
+    ${real ? `<div class="tip-sep"></div>${row("API 已落账订单", `${rk.fee_verified || 0}/${rk.fee_orders || 0} 笔`)}${row("本地预估 vs API 实扣偏差 (仅对照)", money(rk.fee_diff_total || 0, true))}
+      <button type="button" class="btn btn-secondary" id="fee-verify-btn">刷新实扣手续费 (重查 API)</button>`
     : `<div class="tip-sub">当前按 [${region}] 地区费率计算（模拟盘原始净值变动 ${rk.equity_delta === null || rk.equity_delta === undefined ? "--" : money(rk.equity_delta, true)} 仅供参考）</div>
       ${row("压力测试净收益 (每笔市价单额外扣 2 ticks 滑点)", money(rk.stress_net ?? rk.net_pnl, true), (rk.stress_net ?? 0) < 0 ? "down" : "up")}
       ${row("模拟账户原始净值变动", `${rk.equity_delta === null || rk.equity_delta === undefined ? "--" : money(rk.equity_delta, true)} (含券商模拟盘默认扣费)`)}`}
@@ -5862,8 +5867,8 @@ function rawFeeHtml(rk) {
   const raw = rk.fee_raw || [];
   if (!raw.length) return "";
   const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-  return `<div class="tip-sep"></div><div class="tip-sub">券商原始费用明细 (order_fee_query)</div>` + raw.map((r) =>
-    `<div class="tip-sub"><b>${esc(r.code)} ${esc(r.side)}×${r.qty}</b> 实扣 $${Number(r.actual).toFixed(2)} (预估 $${Number(r.est).toFixed(2)})<br>${(r.details || []).map((d) => Array.isArray(d) ? `${esc(d[0])} $${Number(d[1]).toFixed(2)}` : esc(d)).join(" · ")}</div>`).join("");
+  return `<div class="tip-sep"></div><div class="tip-sub">API 实扣 · fee_details 原始分项 (order_fee_query)</div>` + raw.map((r) =>
+    `<div class="tip-sub"><b>${esc(r.code)} ${esc(r.side)}×${r.qty}</b> API 实扣 $${Number(r.actual).toFixed(2)} (本地预估仅对照 $${Number(r.est).toFixed(2)})<br>${(r.details || []).map((d) => Array.isArray(d) ? `${esc(d[0])} $${Number(d[1]).toFixed(2)}` : esc(d)).join(" · ")}</div>`).join("");
 }
 let feePopHide = 0;
 function fillFeePop() {
@@ -5893,7 +5898,7 @@ function showFeePop() {
 function hideFeePop() { clearTimeout(feePopHide); feePopHide = setTimeout(() => el("fee-pop")?.classList.add("hidden"), 160); }
 async function verifyFees() {
   const res = await apiPost("/api/fee_verify");
-  showLog(res?.skipped ? "仅实盘支持费用复验" : res?.throttled ? "复验冷却中 (>=4s)，请稍后" : `已发起实盘费用复验 (${res?.queried || 0} 笔)`);
+  showLog(res?.skipped ? "仅实盘支持费用复验" : res?.throttled ? "复验冷却中 (>=4s)，请稍后" : `已发起实盘手续费重查 (order_fee_query 批量 ${res?.queried || 0} 笔)`);
   return res;
 }
 function bindTicketRisk() {
@@ -5920,12 +5925,12 @@ function renderEnvStrip() {
   const env = curTrdEnv().toUpperCase();
   const real = env === "REAL";
   document.body.dataset.env = env;
-  const tail = (String(latestState.acc_label || "").match(/\((\d+)\)\s*$/) || [])[1] || "";
+  const tail = latestState.acc_tail || (String(latestState.acc_label || "").match(/\((\d+)\)\s*$/) || [])[1] || "";
   const badge = el("env-badge");
   if (badge) {
     badge.className = `env-badge ${real ? "real" : "paper"}`;
-    badge.textContent = real ? `🔴 LIVE 实盘${tail ? ` ·${tail.slice(-4)}` : ""}` : "🧪 PAPER 模拟盘";
-    badge.title = real ? "当前为真实资金账户，所有下单将动用真实资金" : "当前为模拟盘 (Paper Trading)";
+    badge.textContent = real ? `🔴 REAL${tail ? ` · ${tail.slice(-4)}` : ""}` : "🧪 PAPER 模拟盘";
+    badge.title = real ? `当前为真实资金账户${tail ? ` (尾号 ${tail.slice(-4)})` : ""}，所有下单将动用真实资金；请核对该尾号与手机 App 是否为同一账户` : "当前为模拟盘 (Paper Trading)";
   }
 }
 

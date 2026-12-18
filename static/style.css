@@ -1186,3 +1186,7 @@ body.layout-dragging { user-select: none; }
 body.layout-dragging .pane-overlay, body.layout-dragging .pane-wrap { pointer-events: none; }
 body.layout-dragging .sub-split, body.layout-dragging .desk-split { pointer-events: auto; }
 .order-desk { min-width: 290px; max-width: 520px; }
+
+/* 实盘手续费来源标注: API 结算中 / API 实扣 */
+.hud-fee-tag.pending, .fee-src.pending { color: #f59e0b; }
+.fee-src.verified { color: #22c55e; }

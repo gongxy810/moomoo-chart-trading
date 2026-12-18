@@ -247,7 +247,9 @@ def parse_strike_range(v: Any) -> int:
         return DEFAULT_STRIKE_RANGE
     return max(5, min(500, n))
 LOTTO_RULES = {"SPX": {"dte": "0DTE", "label": "0DTE (当日现金交割)"}, "ETF": {"dte": "1DTE", "label": "1DTE (次日防强平)"}}
-FEE_FIRST_DELAY, FEE_BACKOFF, FEE_MAX_RETRY, FEE_COOLDOWN, FEE_BATCH = 2.0, (5.0, 15.0, 30.0), 3, 4.0, 100
+# 实盘 order_fee_query: 成交后 +3s / +15s / +60s 三次延迟重查 (相对成交时刻)；两次调用至少间隔 4s (OpenD 30s 内最多 10 次)；批量 <=100
+FEE_SCHEDULE = (3.0, 15.0, 60.0)
+FEE_FIRST_DELAY, FEE_MAX_RETRY, FEE_COOLDOWN, FEE_BATCH = FEE_SCHEDULE[0], len(FEE_SCHEDULE), 4.0, 100
 
 
 def now_et() -> datetime:
@@ -492,6 +494,15 @@ class MoomooOptionBridge:
             except Exception as exc:
                 log.warning("读取账户列表失败: %s", exc)
         return acc
+
+    def _acc_tail(self) -> str:
+        """当前交易环境实际绑定账户的尾号 (只读缓存，不发请求；供顶栏核对是否与手机 App 为同一账户)"""
+        env = self.state.trd_env.upper()
+        acc = (getattr(self, "_acc_id_cache", None) or {}).get(env, 0)
+        if acc:
+            return str(acc)[-4:]
+        m = re.search(r"\((\d+)\)\s*$", self._acc_label())
+        return m.group(1)[-4:] if m else ""
 
     @property
     def _trd_env_enum(self):
@@ -750,6 +761,9 @@ class MoomooOptionBridge:
         dealt = num(row.get("dealt_qty"))
         if dealt <= 0:
             return None
+        avg = num(row.get("dealt_avg_price"))
+        if avg <= 0:
+            return None  # 成交均价尚未回填: 不计入盈亏 (绝不以委托价代替)，下一轮同步再取
         t_str = str(row.get("updated_time", "") or row.get("create_time", ""))
         return {
             "id": f"ord-{row['order_id']}",
@@ -757,7 +771,7 @@ class MoomooOptionBridge:
             "code": str(row["code"]),
             "side": "BUY" if "BUY" in str(row["trd_side"]).upper() else "SELL",
             "qty": dealt,
-            "price": num(row.get("dealt_avg_price")) or num(row.get("price")),
+            "price": avg,  # 实际成交均价 dealt_avg_price，绝不用委托价 price 顶替
             "time": self._parse_time_to_unix(t_str),
             "time_str": t_str.split(".")[0],
             "status": str(row.get("order_status", "")),
@@ -1840,7 +1854,9 @@ class MoomooOptionBridge:
                 if ret_d == RET_OK:
                     deals = [self._deal_from_deal_row(r) for _, r in df_d.iterrows()]
                 else:
-                    log.warning("成交查询失败: %s", df_d)
+                    log.warning("成交查询失败，改用订单 dealt_qty × dealt_avg_price: %s", df_d)
+                    if ret_o == RET_OK:
+                        deals = [d for d in (self._deal_from_order_row(r) for _, r in df_o.iterrows()) if d]
             elif ret_o == RET_OK:
                 deals = [d for d in (self._deal_from_order_row(r) for _, r in df_o.iterrows()) if d]
             self._upsert_deals(deals, replace=True)
@@ -2045,7 +2061,8 @@ class MoomooOptionBridge:
             e = day["order_fees"][oid] = {
                 "code": str(d["code"]), "side": d["side"], "qty": 0.0, "notional": 0.0, "price": 0.0, "estimated_fee": 0.0,
                 "actual_fee": None, "fee_diff": None, "fee_source": "ESTIMATED", "fee_details": [], "verified_at": "",
-                "retry_count": 0, "first_seen": time.time(), "next_try": time.time() + FEE_FIRST_DELAY, "parts": {}, "region": ""}
+                "retry_count": 0, "first_seen": time.time(), "next_try": time.time() + FEE_FIRST_DELAY, "parts": {}, "region": "",
+                "api_down": False}
         return e
 
     def _fee_refresh_entry(self, e: Dict[str, Any], env: str) -> None:
@@ -2060,7 +2077,9 @@ class MoomooOptionBridge:
             e["fee_diff"] = round(e["actual_fee"] - e["estimated_fee"], 2)
         else:
             e["parts"] = {k: f[k] for k in ("commission", "platform", "contract", "settlement", "exchange", "regulatory")}
-            e["fee_source"] = "PENDING_VERIFY" if env == "REAL" and e["retry_count"] < FEE_MAX_RETRY else "ESTIMATED"
+            # 实盘: 券商账单是唯一真源。API 未结算 → PENDING_VERIFY (费用按 0 计并标注「结算中」，绝不用本地预估冒充)；
+            # 仅当 order_fee_query 整体不可用 (api_down) 才降级为预估
+            e["fee_source"] = "PENDING_VERIFY" if env == "REAL" and not e.get("api_down") else "ESTIMATED"
 
     def _stress_extra(self, day: Dict[str, Any]) -> float:
         """压力测试 (仅展示): 每笔市价单额外扣 2 ticks 滑点"""
@@ -2081,7 +2100,11 @@ class MoomooOptionBridge:
     def _fee_of(e: Optional[Dict[str, Any]]) -> float:
         if not e:
             return 0.0
-        return float(e["actual_fee"]) if e["fee_source"] == "BROKER_VERIFIED" and e.get("actual_fee") is not None else float(e["estimated_fee"])
+        if e["fee_source"] == "BROKER_VERIFIED" and e.get("actual_fee") is not None:
+            return float(e["actual_fee"])
+        if e["fee_source"] == "PENDING_VERIFY":
+            return 0.0  # 实盘未结算: 不用本地估算覆盖账单，等待 API 实扣
+        return float(e["estimated_fee"])
 
     def _risk_recompute(self, env: str, day: Dict[str, Any]) -> None:
         """费用变化后重算: 每笔完整交易的 net_pnl = gross_pnl - 费用，连亏次数严格按扣费后净盈亏判定"""
@@ -2123,8 +2146,9 @@ class MoomooOptionBridge:
             mult = 100.0 if is_option_code(code) else 1.0
             oid = str(d.get("order_id") or d["id"])
             fe = self._fee_entry(day, oid, d)
-            if fe["fee_source"] == "BROKER_VERIFIED":  # 已核验订单又有新成交 → 需要重新核验
-                fe.update(fee_source="PENDING_VERIFY", retry_count=0, next_try=time.time() + FEE_FIRST_DELAY)
+            if env == "REAL" or fe["fee_source"] == "BROKER_VERIFIED":  # 新成交 (含已核验订单追加成交) → 重新计时: +3s/+15s/+60s 重查
+                fe.update(fee_source="PENDING_VERIFY" if env == "REAL" else "ESTIMATED", retry_count=0, first_seen=time.time(),
+                          next_try=time.time() + FEE_FIRST_DELAY)
             fe["qty"] += delta
             fe["notional"] += delta * px
             cyc = day["cycles"].setdefault(code, {"qty": 0.0, "cost": 0.0, "proceeds": 0.0, "opened": str(d.get("time_str", "")), "bought": 0.0, "oids": []})
@@ -2250,22 +2274,33 @@ class MoomooOptionBridge:
             return {"ok": False, "skipped": True, "error": "交易连接未就绪"}
         with self._risk_lock:
             _, day = self._risk_day("REAL")
-            pend = [e for e in day["order_fees"].values() if e["fee_source"] != "BROKER_VERIFIED" and e["qty"] > 0]
-            if force or self._fee_env_seen != "REAL":  # 切到实盘 / 手动触发: 对全部未核验订单发起一次批量核验
+            real_ids = [oid for oid, e in day["order_fees"].items() if e["qty"] > 0 and not str(oid).startswith("deal-")]
+            if force or self._fee_env_seen != "REAL":  # 切到实盘 / 手动刷新: 把当日全部已成交订单合并成一次批量查询
                 self._fee_env_seen = "REAL"
-                for e in pend:
-                    e.update(retry_count=0, next_try=0.0, fee_source="PENDING_VERIFY")
+                for oid in real_ids:
+                    e = day["order_fees"][oid]
+                    e["api_down"] = False
+                    if e["fee_source"] != "BROKER_VERIFIED":
+                        e.update(retry_count=0, first_seen=now, next_try=0.0, fee_source="PENDING_VERIFY")
+                    else:
+                        e["next_try"] = 0.0
+                force_all = True
+            else:
+                force_all = False
             if now - self._fee_last_call < FEE_COOLDOWN:
                 return {"ok": True, "throttled": True}
-            due = [oid for oid, e in day["order_fees"].items() if e["fee_source"] != "BROKER_VERIFIED" and e["qty"] > 0
-                   and e["retry_count"] < FEE_MAX_RETRY and e["next_try"] <= now and not str(oid).startswith("deal-")][:FEE_BATCH]
+            if force_all:
+                due = real_ids[:FEE_BATCH]
+            else:
+                due = [oid for oid in real_ids if day["order_fees"][oid]["fee_source"] != "BROKER_VERIFIED"
+                       and day["order_fees"][oid]["retry_count"] < FEE_MAX_RETRY and day["order_fees"][oid]["next_try"] <= now][:FEE_BATCH]
             if not due:
                 return {"ok": True, "queried": 0}
             self._fee_last_call = now
         got: Dict[str, Any] = {}
         err = ""
         try:
-            ret, df = self.trd_ctx.order_fee_query(order_id_list=due, trd_env=TrdEnv.REAL, acc_id=self._acc_id())
+            ret, df = self.trd_ctx.order_fee_query(order_id_list=due, acc_id=self._acc_id(), trd_env=TrdEnv.REAL)  # 一次批量，严禁逐单循环
             if ret != RET_OK:
                 err = str(df)
             else:
@@ -2279,10 +2314,12 @@ class MoomooOptionBridge:
             verified = 0
             for oid in due:
                 e = day["order_fees"].get(oid)
-                if not e or e["fee_source"] == "BROKER_VERIFIED":
+                if not e:
                     continue
                 r = got.get(oid)
                 amt = num(r.get("fee_amount")) if r is not None else 0.0
+                if e["fee_source"] == "BROKER_VERIFIED" and amt <= 0:
+                    continue  # 已落账的订单，本次查询为空则保留原实扣
                 if amt > 0:
                     self._fee_refresh_entry(e, "REAL")
                     det = r.get("fee_details")
@@ -2302,15 +2339,14 @@ class MoomooOptionBridge:
                         log.warning(msg)
                 else:
                     e["retry_count"] += 1
-                    e["next_try"] = now + FEE_BACKOFF[min(e["retry_count"], FEE_MAX_RETRY) - 1]
-                    if e["retry_count"] >= FEE_MAX_RETRY:
-                        e["fee_source"] = "ESTIMATED"
+                    # 下一次重查: 距成交 +15s / +60s；3 次用尽后保持「API 结算中」(费用不估算)，可手动刷新再查
+                    e["next_try"] = e["first_seen"] + FEE_SCHEDULE[e["retry_count"]] if e["retry_count"] < FEE_MAX_RETRY else 1e18
                     if err and e["retry_count"] == 1:
                         log.warning("order_fee_query 不可用，回退预估费用 (%s): %s", region, err)
             if err and "not support" in err.lower():
                 for e in day["order_fees"].values():
                     if e["fee_source"] != "BROKER_VERIFIED":
-                        e.update(fee_source="ESTIMATED", retry_count=FEE_MAX_RETRY)
+                        e.update(fee_source="ESTIMATED", retry_count=FEE_MAX_RETRY, api_down=True)  # 接口不可用: 明确降级为预估
             self._risk_recompute("REAL", day)  # 倒推重算: 完整交易净盈亏 / 连亏 / 今日费用
             self._risk_evaluate("REAL")
             self._risk_save()
@@ -2582,6 +2618,7 @@ class MoomooOptionBridge:
             pct = pnl / base * 100 if base > 0 else 0.0
             ents = list(day["order_fees"].values())
             ver = sum(1 for e in ents if e["fee_source"] == "BROKER_VERIFIED")
+            pend_n = sum(1 for e in ents if e["fee_source"] == "PENDING_VERIFY")
             parts = {k: round(sum(float((e.get("parts") or {}).get(k, 0.0)) for e in ents), 2) for k in ("commission", "platform", "contract", "settlement", "exchange", "regulatory", "other")}
             diffs = [e["fee_diff"] for e in ents if e["fee_diff"] is not None]
             warns = day["fee_warnings"][-5:]
@@ -2608,16 +2645,18 @@ class MoomooOptionBridge:
                 "region": region, "gross_pnl": round(pp["gross"], 2), "total_fees": round(pp["fees"], 2), "net_pnl": round(pnl, 2),
                 "realized_gross": round(pp["realized"], 2), "floating_gross": round(pp["floating"], 2),
                 "equity_delta": None if pp["equity_delta"] is None else round(pp["equity_delta"], 2),
-                "fee_parts": parts, "fee_orders": len(ents), "fee_verified": ver, "fee_diff_total": round(sum(diffs), 2),
+                "fee_parts": parts, "fee_orders": len(ents), "fee_verified": ver, "fee_pending": pend_n,
+                "fee_source": "API" if env == "REAL" else "ESTIMATE", "fee_diff_total": round(sum(diffs), 2),
                 "fee_warnings": warns,
                 "fee_raw": [{"code": e["code"], "side": e["side"], "qty": e["qty"], "actual": e["actual_fee"], "est": e["estimated_fee"],
                              "details": e["fee_details"]} for e in ents if e["fee_source"] == "BROKER_VERIFIED" and e["fee_details"]][-4:],
+                "fee_pending_orders": [{"code": e["code"], "side": e["side"], "qty": e["qty"]} for e in ents if e["fee_source"] == "PENDING_VERIFY"][-6:],
                 "fee_by_code": self._fee_by_code(day),
                 "stress_net": round(pnl - self._stress_extra(day), 2),
                 "deal_fees": {oid: {"code": e["code"], "side": e["side"], "qty": e["qty"], "fee": round(self._fee_of(e), 2),
-                                    "verified": e["fee_source"] == "BROKER_VERIFIED"} for oid, e in day["order_fees"].items()},
+                                    "verified": e["fee_source"] == "BROKER_VERIFIED", "source": e["fee_source"]} for oid, e in day["order_fees"].items()},
                 "date_fee_region": region,
-                "fee_status": "warn" if warns else "est" if env != "REAL" else "pending" if ver < len(ents) else "verified",
+                "fee_status": "est" if env != "REAL" else "pending" if pend_n else "warn" if warns else "est" if ver < len(ents) else "verified",
                 "target_usd": round(tgt, 2), "target_pct_usd": round(tgt_pct_usd, 2),
                 "target_progress": round(max(0.0, pnl) / tgt, 4) if tgt > 0 else 0.0,
             }
@@ -4269,6 +4308,7 @@ class MoomooOptionBridge:
                 "long_only": self.long_only,
                 "auto_pair": self._auto_pair if not self._user_picked else None,
                 "acc_label": self._acc_label(),
+                "acc_tail": self._acc_tail(),
                 "risk": self.risk_view(),
                 "fees": self.fee_view(),
                 "guard": self.guard_view(),

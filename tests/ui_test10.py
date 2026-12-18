@@ -177,36 +177,51 @@ def risk_tests():
     b.fee_verify_tick(now=t0 + 11)
     b.fee_verify_tick(now=t0 + 100)
     ok(len(ctx.calls) == n, "已 BROKER_VERIFIED 不再请求")
-    # 新订单 + 冷却 4s + 空返回退避 5s→15s→30s 最多 3 次
+    # 新订单: +3s / +15s / +60s 三次延迟重查 (相对成交)，冷却 4s；空返回 → 保持「API 结算中」(不估算)，3 次后停止
     d4 = [mk_deal(3, "RB2", code, "BUY", 1, 1.0, now + 2)]
     d4[0]["time_str"] = S.now_et().strftime("%Y-%m-%d %H:%M:%S")
     b._risk_update("REAL", 10000.0, d3 + d4)
     ctx.table = {}
-    base = t0 + 200
-    b._fee_last_call = 0
-    b.fee_verify_tick(now=base)           # 第 1 次 (空) → retry 1, 下次 +5
-    c1 = len(ctx.calls)
-    b.fee_verify_tick(now=base + 2)       # 冷却 / 未到退避
-    ok(len(ctx.calls) == c1, "冷却内不再调用")
-    b.fee_verify_tick(now=base + 5.5)     # 第 2 次 → +15
-    b.fee_verify_tick(now=base + 6)       # 未到
-    b.fee_verify_tick(now=base + 5.5 + 15.5)  # 第 3 次 → +30
-    c3 = len(ctx.calls)
-    ok(c3 == c1 + 2, f"退避次数 {c3 - c1 + 1}")
-    b.fee_verify_tick(now=base + 200)
-    ok(len(ctx.calls) == c3, "重试 3 次后停止，不死循环")
     e = b._risk_day("REAL")[1]["order_fees"]["RB2"]
-    ok(e["fee_source"] == "ESTIMATED" and e["retry_count"] == 3, "降级为预估")
+    F0 = t0 + 200
+    e.update(first_seen=F0, next_try=F0 + 3, retry_count=0)
+    b._fee_last_call = 0
+    c0 = len(ctx.calls)
+    b.fee_verify_tick(now=F0 + 1)         # 未到 +3s
+    ok(len(ctx.calls) == c0, "成交 +1s 不查询")
+    b.fee_verify_tick(now=F0 + 3.1)       # +3s: 第 1 次 (空) → 下次 +15s
+    ok(len(ctx.calls) == c0 + 1 and ctx.calls[-1] == ["RB2"], "+3s 重查")
+    b.fee_verify_tick(now=F0 + 8)         # 冷却/未到
+    ok(len(ctx.calls) == c0 + 1, "未到 +15s 不重复调用")
+    b.fee_verify_tick(now=F0 + 15.1)      # +15s: 第 2 次
+    b.fee_verify_tick(now=F0 + 30)
+    b.fee_verify_tick(now=F0 + 60.1)      # +60s: 第 3 次
+    ok(len(ctx.calls) == c0 + 3, f"共 3 次重查 {len(ctx.calls) - c0}")
+    b.fee_verify_tick(now=F0 + 400)
+    ok(len(ctx.calls) == c0 + 3, "3 次后停止，不死循环")
+    e = b._risk_day("REAL")[1]["order_fees"]["RB2"]
+    ok(e["fee_source"] == "PENDING_VERIFY" and e["retry_count"] == 3, "未落账保持 API 结算中，不伪装成预估/已结算")
+    ok(b._fee_of(e) == 0.0, "结算中的订单不计本地预估")
+    rv = b.risk_view()
+    ok(rv["fee_pending"] == 1 and rv["fee_status"] == "pending" and rv["fee_source"] == "API", "risk_view 标注结算中")
+    # 手动刷新: 全部当日已成交订单合并为一次批量查询
+    ctx.table = {"RB": 0.60, "RS": 0.60, "RB2": 0.30}
+    n = len(ctx.calls)
+    b._fee_last_call = 0
+    b.fee_verify_tick(force=True, now=F0 + 500)
+    ok(len(ctx.calls) == n + 1 and set(ctx.calls[-1]) == {"RB", "RS", "RB2"}, f"手动刷新单次批量 {ctx.calls[-1]}")
+    e = b._risk_day("REAL")[1]["order_fees"]["RB2"]
+    ok(e["fee_source"] == "BROKER_VERIFIED" and abs(e["actual_fee"] - 0.30) < 1e-9, "手动刷新后落账")
     # 接口不支持: 优雅降级，不崩溃
     ctx.fail = "order_fee_query not support"
     d5 = [mk_deal(4, "RB3", code, "BUY", 1, 1.0, now + 3)]
     d5[0]["time_str"] = S.now_et().strftime("%Y-%m-%d %H:%M:%S")
     b._risk_update("REAL", 10000.0, d3 + d4 + d5)
-    r = b.fee_verify_tick(now=base + 400)
+    r = b.fee_verify_tick(now=F0 + 700)
     ok(r["ok"] and b._risk_day("REAL")[1]["order_fees"]["RB3"]["fee_source"] == "ESTIMATED", "接口不支持 → ESTIMATED")
     # 模拟盘不调用
     bs = fresh_bridge("SIMULATE"); bs.trd_ctx = ctx
-    ok(bs.fee_verify_tick(now=base)["skipped"], "模拟盘跳过复验")
+    ok(bs.fee_verify_tick(now=F0)["skipped"], "模拟盘跳过复验")
     # 连亏熔断: 实盘连续 3 笔净亏
     b2 = fresh_bridge("REAL"); c2 = FeeCtx(); b2.trd_ctx = c2; b2._acc_id = lambda: 1
     b2._risk_load()["settings"]["REAL"]["max_consecutive_losses"] = 3
