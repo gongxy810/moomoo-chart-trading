@@ -4367,6 +4367,7 @@ function refreshTicketCalculations() {
   }
   el("main-submit-btn").title = ticketSide === "SELL" ? noSell : "";
   updateLottoWarn(code, qty, effPrice);
+  try { renderBudget(code, qty, effPrice); } catch (err) { console.error("仓位预算提示失败:", err); }
   if (riskLocked()) renderRiskLock();
   document.querySelectorAll('.quick-scalp-strip [data-side="SELL"]').forEach((b) => {
     b.disabled = Boolean(noSell);
@@ -5932,6 +5933,10 @@ const presetName = (key) => (key === "lotto" ? "⚡ 尾盘快跑预设" : DTE_NA
 
 // 买入入口统一前端拦截 (后端 check_risk_lockout 才是权威)
 function riskBlocked(side) {
+  if (String(side).toUpperCase() === "BUY" && budgetBlocked()) {
+    showLog(budgetBlocked(), true);
+    return true;
+  }
   if (String(side).toUpperCase() !== "BUY" || !riskLocked()) return false;
   showLog(latestState.risk.lock_msg || "⛔ 风控熔断中，今日禁止新开仓", true);
   return true;
@@ -6119,9 +6124,9 @@ function renderRiskLock() {
   // 买入按钮统一置灰
   document.querySelectorAll('[data-side="BUY"]').forEach((b) => {
     if (b.dataset.rawText === undefined) b.dataset.rawText = b.textContent;
-    b.disabled = locked;
+    b.disabled = locked || Boolean(b.dataset.budgetBlock);
     b.textContent = locked ? "风控锁定" : b.dataset.rawText;
-    b.title = locked ? rk.lock_msg : "";
+    b.title = locked ? rk.lock_msg : b.dataset.budgetBlock || "";
   });
   const sub = el("main-submit-btn");
   if (locked && ticketSide === "BUY") {
@@ -6234,6 +6239,7 @@ async function saveLottoSettings(extra = {}) {
 
 function applyRiskUi() {
   renderAccountHud(); renderEnvStrip(); renderRiskHud(); renderRiskLock(); renderLottoUi();
+  try { renderBudgetHud(); } catch (err) { console.error("仓位预算胶囊失败:", err); }
   if (!el("ct-modal").classList.contains("hidden")) renderRiskSettings();
 }
 
@@ -6736,8 +6742,170 @@ window.addEventListener("DOMContentLoaded", () => {
   safeInit("installDeskSplitter", installDeskSplitter);
   safeInit("installChartTrading", installChartTrading);
   safeInit("installRiskUi", installRiskUi);
+  safeInit("installBudgetUi", installBudgetUi);
   safeInit("bindFeeUi", bindFeeUi);
   safeInit("bindPositionsPanel", bindPositionsPanel);
   safeInit("fetchInitialState", fetchInitialState);
   safeInit("connectSSE", connectSSE);
 });
+
+
+// ================= 开仓+加仓 账户风险比例 Y% (仓位预算) =================
+// 仅前端提示 / 可选硬拦截买入；绝不限制卖出平仓与 Flatten，不改下单、费率与挂单底层
+const BUDGET_KEY = "desk_budget_v1";
+const BUDGET_DEF = { warn: 10, cap: 12, scope: "SYMBOL", hard: false };
+function cleanBudget(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const n = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(100, Math.round(Number(v) * 10) / 10) : d);
+  const cap = n(r.cap, BUDGET_DEF.cap);
+  return { cap, warn: Math.min(n(r.warn, BUDGET_DEF.warn), cap), scope: r.scope === "ACCOUNT" ? "ACCOUNT" : "SYMBOL", hard: r.hard === true };
+}
+let budgetCfg = cleanBudget(readStore(BUDGET_KEY));
+let budgetLast = null; // 最近一次下单面板计算结果 (供拦截判断)
+
+const budgetMult = (code) => (/\d{6}[CP]\d+$/.test(code || "") ? 100 : 1);
+function budgetUsed(scope, code) {
+  const und = underlyingOf(code);
+  const inScope = (c) => scope === "ACCOUNT" || underlyingOf(c) === und;
+  let pos = 0, pend = 0;
+  for (const p of latestState?.positions || []) {
+    if (p.side === "SHORT" || !(Number(p.qty) > 0) || !inScope(p.code)) continue;
+    pos += Number(p.qty) * Number(p.cost_price || 0) * budgetMult(p.code);
+  }
+  for (const o of latestState?.orders || []) {
+    if (o.local || !String(o.trd_side).toUpperCase().includes("BUY") || !inScope(o.code)) continue;
+    const left = Math.max(0, Number(o.qty || 0) - Number(o.dealt_qty || 0));
+    const q = latestState.quotes?.[o.code] || {};
+    const px = o.order_type === "MARKET" ? Number(marketOrderRef(o) || q.ask || q.mid || 0) : Number(o.price || 0);
+    pend += left * px * budgetMult(o.code);
+  }
+  return { pos, pend, used: pos + pend };
+}
+
+function budgetCalc(code, qty, price, side = ticketSide) {
+  const nl = Number(latestState?.account_info?.total_assets || 0);
+  const { used, pos, pend } = budgetUsed(budgetCfg.scope, code);
+  const unit = Number(price || 0) * budgetMult(code);
+  const thisCost = String(side).toUpperCase() === "BUY" ? Math.max(0, Number(qty || 0)) * unit : 0;
+  const capUsd = nl * budgetCfg.cap / 100;
+  const total = used + thisCost;
+  const pct = nl > 0 ? (total / nl) * 100 : 0;
+  const left = capUsd - used;
+  const maxQty = unit > 0 ? Math.max(0, Math.floor((left + 1e-6) / unit)) : 0;
+  const level = !(nl > 0) ? "na" : pct > budgetCfg.cap + 1e-9 ? "over" : pct >= budgetCfg.warn ? "warn" : "ok";
+  return { nl, used, pos, pend, thisCost, total, pct, capUsd, left, maxQty, level, over: Math.max(0, total - capUsd), side: String(side).toUpperCase() };
+}
+
+const bMoney = (v) => `$${Math.round(Number(v) || 0).toLocaleString()}`;
+function budgetBlocked() {
+  const b = budgetLast;
+  if (!budgetCfg.hard || !b || b.side !== "BUY" || b.level !== "over") return "";
+  return `⛔ 超限禁止下单：开仓+加仓占比 ${b.pct.toFixed(1)}% 超出预设 ${budgetCfg.cap}%（多出 ${bMoney(b.over)}），仅限制买入，卖出平仓 / Flatten 不受影响`;
+}
+
+function renderBudget(code, qty, price) {
+  const box = el("budget-bar");
+  if (!box) return;
+  const b = budgetCalc(code, qty, price, ticketSide);
+  budgetLast = b;
+  box.dataset.level = b.level;
+  if (b.level === "na") { box.innerHTML = `<div class="budget-txt">开仓+加仓占比 -- / ${budgetCfg.cap}%（等待账户净资产）</div>`; return; }
+  const scopeTxt = budgetCfg.scope === "ACCOUNT" ? "全账户" : underlyingOf(code).replace("US.", "");
+  const fillW = Math.min(100, (b.pct / Math.max(budgetCfg.cap, 0.1)) * 100);
+  const warnX = Math.min(100, (budgetCfg.warn / Math.max(budgetCfg.cap, 0.1)) * 100);
+  const maxTxt = b.maxQty > 0 ? `<button type="button" class="budget-max" id="budget-max-btn" data-max="${b.maxQty}" title="一键填入张数">最多 ${b.maxQty} 张</button>` : `<span class="budget-max none">最多 0 张</span>`;
+  const msg = b.level === "over" ? `⚠ 已超出预设比例 ${budgetCfg.cap}%（多出 ${bMoney(b.over)}）${budgetCfg.hard && b.side === "BUY" ? " · 已禁止买入" : ""}`
+    : b.level === "warn" ? "接近开仓+加仓比例上限" : "";
+  box.innerHTML = `<div class="budget-track"><i style="width:${fillW.toFixed(1)}%"></i><b style="left:${warnX.toFixed(1)}%"></b></div>
+    <div class="budget-txt num-crisp">开仓+加仓占比 <strong id="budget-pct">${b.pct.toFixed(1)}%</strong> / ${budgetCfg.cap}%<small>（${scopeTxt} · 已用 ${bMoney(b.used)} + 本次 ${bMoney(b.thisCost)} · 剩 ${bMoney(Math.max(0, b.left))} / ${maxTxt}）</small></div>
+    ${msg ? `<div class="budget-msg">${msg}</div>` : ""}`;
+  // 硬拦截: 只禁用买入 (主按钮为 BUY 时 + 买 @ Bid/Mid/Ask)，卖出按钮一律不碰
+  const why = budgetBlocked();
+  if (ticketSide === "BUY") {
+    const btn = el("main-submit-btn");
+    btn.disabled = Boolean(why);
+    btn.title = why;
+    if (why) { el("submit-main-txt").textContent = "Buy (超限已禁用)"; el("submit-sub-txt").textContent = `超出开仓+加仓上限 ${budgetCfg.cap}%`; }
+  }
+  document.querySelectorAll('.quick-scalp-strip [data-side="BUY"], [data-side="BUY"].btn').forEach((x) => {
+    const q = latestState.quotes?.[code] || {};
+    const px = Number({ BID: q.bid, MID: q.mid, ASK: q.ask }[x.dataset.mode] || price || 0);
+    const bb = budgetCalc(code, qty, px, "BUY");
+    const block = budgetCfg.hard && bb.level === "over";
+    x.dataset.budgetBlock = block ? `超限禁止下单：占比 ${bb.pct.toFixed(1)}% > ${budgetCfg.cap}%` : "";
+    x.disabled = block || riskLocked();
+    x.title = x.dataset.budgetBlock;
+  });
+}
+
+function renderBudgetHud() {
+  const strip = el("hud-strip");
+  if (!strip) return;
+  let cap = el("hud-budget");
+  if (!cap) {
+    cap = document.createElement("div");
+    cap.className = "hud-item hud-budget";
+    cap.id = "hud-budget";
+    (el("hud-loss") || strip.firstChild).after(cap);
+  }
+  const nl = Number(latestState?.account_info?.total_assets || 0);
+  const u = budgetUsed("ACCOUNT", "");
+  const pct = nl > 0 ? (u.used / nl) * 100 : 0;
+  const level = !(nl > 0) ? "na" : pct > budgetCfg.cap + 1e-9 ? "over" : pct >= budgetCfg.warn ? "warn" : "ok";
+  cap.dataset.level = level;
+  const left = nl * budgetCfg.cap / 100 - u.used;
+  cap.innerHTML = `<span class="num-crisp">仓位预算 <b id="hud-budget-pct">${nl > 0 ? pct.toFixed(1) : "--"}%</b> / ${budgetCfg.cap}%</span>`;
+  cap.title = nl > 0 ? `今日净资产 ${money(nl)}\n已用 ${money(u.used)}（持仓成本 ${money(u.pos)} + 在途买单 ${money(u.pend)}）\n剩余开仓/加仓额度 ${money(Math.max(0, left))}（上限 ${budgetCfg.cap}% = ${money(nl * budgetCfg.cap / 100)}）`
+    : "等待账户净资产";
+}
+
+function renderBudgetSettings() {
+  if (!el("bg-cap")) return;
+  el("bg-warn").value = budgetCfg.warn;
+  el("bg-cap").value = budgetCfg.cap;
+  el("bg-scope").value = budgetCfg.scope;
+  el("bg-hard").value = budgetCfg.hard ? "1" : "0";
+}
+
+function saveBudget(patch) {
+  budgetCfg = cleanBudget({ ...budgetCfg, ...patch });
+  writeStore(BUDGET_KEY, budgetCfg);
+  renderBudgetSettings();
+  refreshTicketCalculations();
+  renderBudgetHud();
+}
+
+function installBudgetUi() {
+  const bar = document.createElement("div");
+  bar.id = "budget-bar";
+  bar.className = "budget-bar";
+  el("fee-est-line").after(bar);
+  bar.addEventListener("click", (e) => {
+    const b = e.target.closest("#budget-max-btn");
+    if (!b) return;
+    const inp = el("qty-input");
+    inp.value = b.dataset.max;
+    for (const ev of ["input", "change"]) inp.dispatchEvent(new Event(ev, { bubbles: true }));
+    refreshTicketCalculations();
+    showLog(`已填入最大可买 ${b.dataset.max} 张（开仓+加仓上限 ${budgetCfg.cap}%）`);
+  });
+  const g = document.createElement("div");
+  g.className = "set-group";
+  g.id = "budget-group";
+  g.innerHTML = `<div class="ema-section-title">📊 开仓+加仓 账户风险比例</div>
+    <div class="study-row"><span>开仓+加仓警戒线 (%)<small>达到后琥珀色提醒</small></span><input type="number" id="bg-warn" min="0.5" max="100" step="0.5" aria-label="警戒线"></div>
+    <div class="study-row"><span>开仓+加仓上限 Y (%)<small>如 10% ~ 15% 任意值</small></span><input type="number" id="bg-cap" min="0.5" max="100" step="0.5" aria-label="上限"></div>
+    <div class="study-row"><span>统计口径</span><select id="bg-scope"><option value="SYMBOL">单标的开仓+加仓</option><option value="ACCOUNT">全账户总持仓+加仓</option></select></div>
+    <div class="study-row"><span>超限处理<small>只限制买入开仓/加仓，绝不限制卖出平仓与 Flatten</small></span><select id="bg-hard"><option value="0">仅红色强提示</option><option value="1">超限禁止下单 (防重仓上头)</option></select></div>`;
+  const anchor = el("risk-group");
+  if (anchor) anchor.after(g);
+  else document.querySelector("#ct-modal .set-group")?.before(g);
+  g.addEventListener("change", (e) => {
+    const id = e.target.id;
+    if (id === "bg-warn") saveBudget({ warn: e.target.value });
+    else if (id === "bg-cap") saveBudget({ cap: e.target.value });
+    else if (id === "bg-scope") saveBudget({ scope: e.target.value });
+    else if (id === "bg-hard") saveBudget({ hard: e.target.value === "1" });
+  });
+  renderBudgetSettings();
+}

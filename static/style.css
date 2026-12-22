@@ -1207,3 +1207,23 @@ body.layout-dragging .sub-split, body.layout-dragging .desk-split { pointer-even
 .ao-pending { border-style: dashed; }
 .ao-ghost { opacity: 0.85; background: color-mix(in srgb, var(--accent, #f43f8e) 22%, var(--veil)); transition: opacity 0.4s; }
 .ao-local .work-tag { color: #f59e0b; border: 1px solid #f59e0b55; }
+
+/* 开仓+加仓 仓位预算 */
+.budget-bar { --b-c: #22c55e; margin: 4px 0 2px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--veil); font-size: 11.5px; color: var(--text-2); }
+.budget-bar[data-level="warn"] { --b-c: #f59e0b; border-color: #f59e0b88; }
+.budget-bar[data-level="over"] { --b-c: #ef4444; border-color: #ef4444; background: color-mix(in srgb, #ef4444 14%, var(--veil)); }
+.budget-track { position: relative; height: 5px; border-radius: 4px; background: var(--control); overflow: hidden; margin-bottom: 3px; }
+.budget-track i { position: absolute; inset: 0 auto 0 0; background: var(--b-c); border-radius: 4px; transition: width .15s; }
+.budget-track b { position: absolute; top: 0; bottom: 0; width: 2px; background: #f59e0b; opacity: .8; }
+.budget-txt strong { color: var(--b-c); }
+.budget-txt small { font-size: 10.5px; color: var(--text-3); }
+.budget-max { background: none; border: none; padding: 0; color: var(--accent-text, #f472b6); text-decoration: underline; cursor: pointer; font: inherit; }
+.budget-max.none { color: var(--text-3); text-decoration: none; cursor: default; }
+.budget-msg { margin-top: 2px; font-weight: 700; color: var(--b-c); }
+.budget-bar[data-level="over"] .budget-msg { color: #ef4444; }
+[data-theme="light"] .budget-bar[data-level="over"] .budget-msg, [data-theme="light"] .budget-bar[data-level="over"] .budget-txt strong { color: #b91c1c; }
+[data-theme="light"] .budget-bar[data-level="warn"] .budget-msg, [data-theme="light"] .budget-bar[data-level="warn"] .budget-txt strong { color: #b45309; }
+.hud-budget { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--hairline); white-space: nowrap; cursor: help; }
+.hud-budget[data-level="ok"] b { color: #22c55e; }
+.hud-budget[data-level="warn"] { border-color: #f59e0b; } .hud-budget[data-level="warn"] b { color: #f59e0b; }
+.hud-budget[data-level="over"] { border-color: #ef4444; } .hud-budget[data-level="over"] b { color: #ef4444; }
