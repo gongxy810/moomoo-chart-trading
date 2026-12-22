@@ -1190,3 +1190,20 @@ body.layout-dragging .sub-split, body.layout-dragging .desk-split { pointer-even
 /* 实盘手续费来源标注: API 结算中 / API 实扣 */
 .hud-fee-tag.pending, .fee-src.pending { color: #f59e0b; }
 .fee-src.verified { color: #22c55e; }
+
+/* 全局活跃委托面板 */
+.ao-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ao-row { flex-wrap: wrap; row-gap: 2px; cursor: default; }
+.ao-row.ao-other { cursor: pointer; }
+.ao-row.ao-cur { box-shadow: inset 3px 0 0 var(--accent, #f43f8e); }
+.ao-row.ao-cur.tp { box-shadow: inset 3px 0 0 #22c55e; }
+.ao-row.ao-cur.sl { box-shadow: inset 3px 0 0 var(--danger); }
+.ao-side { font: 700 10.5px var(--font); padding: 0 5px; border-radius: 5px; color: #fff; }
+.ao-side.buy { background: var(--up, #16a34a); }
+.ao-side.sell { background: var(--down, #dc2626); }
+.ao-sym { font-weight: 700; white-space: nowrap; }
+.ao-type, .ao-st, .ao-fill { white-space: nowrap; color: var(--text-2); font-size: 10.5px; }
+.ao-st { color: var(--accent-text, #f9a8d4); }
+.ao-pending { border-style: dashed; }
+.ao-ghost { opacity: 0.85; background: color-mix(in srgb, var(--accent, #f43f8e) 22%, var(--veil)); transition: opacity 0.4s; }
+.ao-local .work-tag { color: #f59e0b; border: 1px solid #f59e0b55; }

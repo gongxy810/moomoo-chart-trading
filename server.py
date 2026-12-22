@@ -3396,7 +3396,7 @@ class MoomooOptionBridge:
                 "qty": float(s["qty"]), "dealt_qty": 0.0, "dealt_avg_price": 0.0,
                 "price": s["trigger"], "aux_price": s["trigger"], "remark": "本地行情止损",
                 "create_time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(s["created"])),
-                "updated_time": "", "err": "", "local": True,
+                "updated_time": "", "err": "", "local": True, "sl_stage": s.get("sl_stage", "INITIAL"),
             })
         return out
 
@@ -4257,7 +4257,7 @@ class MoomooOptionBridge:
                 },
                 "local_stops": {
                     c: {"order_id": s["id"], "qty": s["qty"], "trigger": s["trigger"], "visible": s["visible"],
-                        "broker_oid": s["broker_oid"], "status": "LOCAL_ARMED", "tp1_done": s["tp1_done"],
+                        "broker_oid": s["broker_oid"], "status": "LOCAL_ARMED", "tp1_done": s["tp1_done"], "sl_stage": s.get("sl_stage", "INITIAL"),
                         "be_price": self._be_price(s),
                         "trail_pct": (s["trail_pct"] or self.exit_opts["trail_pct"]) if self.exit_opts["trail"] and s["tp1_done"] else 0}
                     for c, s in self._local_stops.items() if not s.get("hold_until")

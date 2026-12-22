@@ -3517,7 +3517,10 @@ function confirmFlatten(code) {
 async function flattenWithConfirm(code) {
   if (!confirmFlatten(code)) return;
   showLog(`⚡ 平仓指令已发出: ${formatShortOptionName(code)} 撤单并市价卖出...`);
+  const fpos = longPosition(code);
+  const fpend = aoAddPending(code, "SELL", "MARKET", fpos?.qty || 0);
   const result = await apiPost("/api/flatten", { code });
+  aoSettle(fpend, result);
   if (result.ok) {
     closingUntil.set(code, Date.now() + 10000);
     clearProtection(code);
@@ -3548,7 +3551,7 @@ function quickMarketOrder() {
   const env = (latestState.trd_env || "SIMULATE").toUpperCase();
   if (env === "REAL" && !window.confirm(`确认在【实盘账户】市价 ${ticketSide} ${qty} 张 ${code}？`)) return;
   showLog(`⚡ 市价单已发出: ${ticketSide} ${qty} ${formatShortOptionName(code)}...`);
-  apiPost("/api/place_order", { code, side: ticketSide, qty, price_mode: ticketSide === "BUY" ? "AGGRESSIVE_BUY" : "AGGRESSIVE_SELL", order_type: "MARKET" });
+  aoPost("/api/place_order", { code, side: ticketSide, qty, price_mode: ticketSide === "BUY" ? "AGGRESSIVE_BUY" : "AGGRESSIVE_SELL", order_type: "MARKET" }, code, ticketSide, "MARKET", qty);
 }
 
 // ---------- 预览单 (本地草稿) 的关闭与唤回 ----------
@@ -4597,8 +4600,8 @@ function workingRows(code) {
     const isMkt = o.order_type === "MARKET";
     const price = livePrice(`ord:${o.order_id}`, isStop && o.aux_price > 0 ? o.aux_price : isMkt ? marketOrderRef(o) : o.price);
     const at = isMkt ? `MKT${price > 0 ? ` (参考 ${price.toFixed(2)})` : ""}` : `${isStop ? "STP" : "LMT"} @ ${price.toFixed(2)}`;
-    const row = { id: o.order_id, price, qty: o.qty, role: "", base: 0, text: `${o.trd_side} ${o.qty} ${at}`, tag: "券商挂单", btn: "撤单" };
-    if (o.local) Object.assign(row, { role: "sl", text: `↳ SL (${o.qty}张) @ ${price.toFixed(2)}`, tag: `本地止损${trailTag(code)}`, btn: "取消", be: bePrice(code) });
+    const row = { id: o.order_id, code, o, price, qty: o.qty, role: "", base: 0, text: `${o.trd_side} ${o.qty} ${at}`, tag: "券商挂单", btn: "撤单" };
+    if (o.local) Object.assign(row, { role: "sl", text: `↳ SL (${o.qty}张) @ ${price.toFixed(2)}`, tag: `本地托管 SL${trailTag(code)}`, btn: "取消", be: bePrice(code), local: true });
     else if (o.trd_side.includes("SELL") && pos) {
       row.role = isStop || price < pos.cost_price ? "sl" : "tp";
       row.tag = isStop ? "券商止损" : row.role === "tp" ? "券商止盈" : "券商挂单";
@@ -4615,7 +4618,7 @@ function workingRows(code) {
     for (const role of ["tp", "tp2", "sl"]) {
       const p = livePrice(`ent:${o.order_id}:${role}`, bracketPrice(o, role, price));
       if (!(p > 0) || !split[role]) continue;
-      rows.push({ id: o.order_id, role, runner: role === "tp2", attached: true, price: p, qty: split[role], base: price, tag: "成交后挂出", btn: "取消",
+      rows.push({ id: o.order_id, code, role, runner: role === "tp2", attached: true, price: p, qty: split[role], base: price, tag: "成交后挂出", btn: "取消",
         text: `↳ ${split.name[role]} (${split[role]}张) @ ${p.toFixed(2)}` });
     }
   }
@@ -4625,24 +4628,123 @@ function workingRows(code) {
   return [...exits, ...rows.filter((r) => !r.role || r.attached)];
 }
 
+// ---------- 全局活跃委托面板: [全部 | 当前]，乐观在途单，终态短暂高亮后退场 ----------
+const AO_SCOPE_KEY = "desk_aoscope_v1";
+let aoScope = (() => { try { return localStorage.getItem(AO_SCOPE_KEY) === "CUR" ? "CUR" : "ALL"; } catch { return "ALL"; } })();
+const aoPending = []; // 前端乐观在途单 { pid, code, side, type, qty, price, oid, t, done, until, status }
+const aoGhosts = new Map(); // 刚进入终态的订单 id -> { row, status, until }
+let aoPrev = new Map(); // 上一次渲染的券商单 id -> { row, code }
+let aoTimer = 0;
+const AO_STATUS = { SUBMITTING: "提交中", WAITING_SUBMIT: "提交中", SUBMITTED: "等待成交", FILLED_PART: "部分成交", CANCELLING_ALL: "撤单中", CANCELLING_PART: "撤单中", LOCAL_ARMED: "本地监控中" };
+const AO_TERMINAL = { FILLED_ALL: "已成交", CANCELLED_ALL: "已撤单", CANCELLED_PART: "已撤单", FAILED: "失败", SUBMIT_FAILED: "失败", DISABLED: "已失效", DELETED: "已撤单" };
+const AO_TYPE = (t) => (t === "MARKET" ? "市价" : String(t).includes("STOP") ? "止损" : "限价");
+const AO_STAGE = { INITIAL: "INITIAL", BE_PROTECTED: "BE", TRAILING: "TRAILING" };
+
+function aoAddPending(code, side, type, qty, price = 0) {
+  const p = { pid: `P${Date.now()}${aoPending.length}`, code, side: side.includes("BUY") ? "BUY" : "SELL", type, qty: Number(qty) || 0, price, oid: "", t: Date.now(), done: "", until: 0, status: "" };
+  aoPending.unshift(p);
+  renderWorkingOrders();
+  return p;
+}
+function aoSettle(p, res) {
+  if (!res?.ok) { const i = aoPending.indexOf(p); if (i >= 0) aoPending.splice(i, 1); }
+  else if (res.order_id) p.oid = String(res.order_id);
+  else p.done = "已成交"; // 平仓类指令: 后端已核验完成
+  renderWorkingOrders();
+}
+async function aoPost(url, payload, code, side, type, qty, price) {
+  const p = aoAddPending(code, side, type, qty, price);
+  const res = await apiPost(url, payload);
+  aoSettle(p, res);
+  return res;
+}
+
+function aoScopeApply() {
+  document.querySelectorAll("#ao-scope button").forEach((b) => b.classList.toggle("active", b.dataset.s === aoScope));
+}
+
+function aoRowModel(r) {
+  const o = r.o, code = r.code;
+  let side = o ? (o.trd_side.includes("BUY") ? "BUY" : "SELL") : "SELL", type, st, px = r.price, fill = "", tag = r.tag;
+  if (o) {
+    type = o.local ? "止损" : AO_TYPE(o.order_type);
+    st = AO_STATUS[o.order_status] || o.order_status;
+    fill = `${Number(o.dealt_qty || 0)}/${Number(o.qty || 0)}`;
+    if (o.local) { const stg = latestState.local_stops?.[code]?.sl_stage || o.sl_stage || "INITIAL"; st = `监控中 · ${AO_STAGE[stg] || stg}`; tag = `本地托管 SL${trailTag(code)}`; }
+  } else { type = r.role === "sl" ? "止损" : "限价"; st = "待成交挂出"; fill = `0/${r.qty}`; }
+  return { side, type, st, px, fill, tag };
+}
+
+function aoRowHtml(r, ghost) {
+  const m = aoRowModel(r), key = `${r.id}|${r.attached ? r.role : ""}`;
+  const usd = (r.price - r.base) * r.qty * 100, sign = usd >= 0 ? "+" : "-";
+  const pnl = r.base > 0 && !ghost ? `<em class="${usd >= 0 ? "profit" : "loss"}">(${sign}$${Math.abs(usd).toFixed(0)})</em>` : "";
+  const busy = workBusy.has(key);
+  const cur = r.code === focusedCode();
+  const stTxt = ghost ? ghost.status : busy ? "撤单中" : m.st;
+  const pxTxt = r.local ? `触发 ${m.px.toFixed(2)}` : r.o?.order_type === "MARKET" && !(m.px > 0) ? "MKT" : `@ ${m.px.toFixed(2)}`;
+  const lbl = r.role === "tp" || r.role === "tp2" ? (r.attached ? r.text.replace(/^↳\s*/, "").replace(/\s*\(.*$/, "") : tpName(r.o)) : "";
+  return `<div class="work-row ao-row ${r.role || "main"}${r.attached ? " attached" : ""}${r.runner ? " tp2" : ""}${cur ? " ao-cur" : " ao-other"}${r.local ? " ao-local" : ""}${ghost ? " ao-ghost" : ""}" data-code="${r.code}" data-key="${key}">
+      <span class="ao-side ${m.side === "BUY" ? "buy" : "sell"}">${m.side === "BUY" ? "买" : "卖"}</span><span class="ao-sym">${formatShortOptionName(r.code)}</span>
+      <span class="ao-type">${lbl || m.type}</span><span class="ao-px work-text">${pxTxt} ${pnl}</span><span class="ao-fill">${m.fill}</span><span class="ao-st">${stTxt}</span><span class="work-tag">${m.tag}</span>
+      ${r.be && !ghost ? `<button type="button" class="work-be" data-be="${r.code}" title="${beTitle(r.code, r.be, longPosition(r.code))}">BE</button>` : ""}
+      ${ghost ? "" : `<button type="button" data-work="${key}" ${busy ? "disabled" : ""}>${busy ? "…" : r.btn}</button>`}
+    </div>`;
+}
+
+function aoPendingHtml(p) {
+  const term = p.until > 0;
+  const cur = p.code === focusedCode();
+  const txt = term ? p.status : `提交中（${AO_TYPE(p.type)}）`;
+  return `<div class="work-row ao-row main ao-pending${term ? " ao-ghost" : ""}${cur ? " ao-cur" : " ao-other"}" data-code="${p.code}" data-pid="${p.pid}">
+      <span class="ao-side ${p.side === "BUY" ? "buy" : "sell"}">${p.side === "BUY" ? "买" : "卖"}</span><span class="ao-sym">${formatShortOptionName(p.code)}</span>
+      <span class="ao-type">${AO_TYPE(p.type)}</span><span class="ao-px work-text">${p.type === "MARKET" || !(p.price > 0) ? "MKT" : `@ ${Number(p.price).toFixed(2)}`}</span><span class="ao-fill">0/${p.qty}</span><span class="ao-st">${txt}</span><span class="work-tag">在途</span>
+    </div>`;
+}
+
 function renderWorkingOrders() {
   const box = el("active-orders-list");
   if (!box || workPressed) return;
-  const html = workingRows(focusedCode()).map((r) => {
-    const key = `${r.id}|${r.attached ? r.role : ""}`;
-    const usd = (r.price - r.base) * r.qty * 100;
-    const sign = usd >= 0 ? "+" : "-";
-    const pnl = r.base > 0 ? `<em class="${usd >= 0 ? "profit" : "loss"}">(${sign}$${Math.abs(usd).toFixed(0)} / ${sign}${Math.abs((r.price / r.base - 1) * 100).toFixed(1)}%)</em>` : "";
-    const busy = workBusy.has(key);
-    return `<div class="work-row ${r.role || "main"}${r.attached ? " attached" : ""}${r.runner ? " tp2" : ""}">
-      <span class="work-text">${r.text} ${pnl}</span><span class="work-tag">${r.tag}</span>
-      ${r.be ? `<button type="button" class="work-be" data-be="${focusedCode()}" title="${beTitle(focusedCode(), r.be, longPosition(focusedCode()))}">BE</button>` : ""}
-      <button type="button" data-work="${key}" ${busy ? "disabled" : ""}>${busy ? "…" : r.btn}</button>
-    </div>`;
-  }).join("") || `<div class="empty-tip">暂无活跃挂单</div>`;
-  if (box._html === html) return;
-  box._html = html;
-  box.innerHTML = html;
+  const now = Date.now();
+  const cur = focusedCode();
+  const all = latestState.orders_all || [];
+  const orders = latestState.orders || [];
+  const codes = aoScope === "CUR" ? [cur] : [...new Set([cur, ...orders.map((o) => o.code)])].filter(Boolean);
+  const rows = [];
+  for (const c of codes) rows.push(...workingRows(c));
+  // 终态订单: 短暂高亮 (~400ms) 后退场，并刷新持仓 / 历史订单
+  const nowMain = new Map(rows.filter((r) => !r.attached && !r.local && r.o).map((r) => [r.id, r]));
+  let changed = false;
+  for (const [id, prev] of aoPrev) {
+    if (nowMain.has(id) || aoGhosts.has(id)) continue;
+    const fin = all.find((o) => o.order_id === id && AO_TERMINAL[o.order_status]);
+    if (fin) { aoGhosts.set(id, { row: prev.row, status: AO_TERMINAL[fin.order_status], until: now + 400 }); changed = true; }
+  }
+  aoPrev = new Map([...nowMain].map(([id, r]) => [id, { row: r }]));
+  for (const [id, g] of aoGhosts) if (g.until <= now) { aoGhosts.delete(id); changed = true; }
+  // 乐观在途单: 真实订单上屏后交接；终态确认后短暂高亮再移出
+  for (let i = aoPending.length - 1; i >= 0; i--) {
+    const p = aoPending[i];
+    if (p.until > 0) { if (p.until <= now) { aoPending.splice(i, 1); changed = true; } continue; }
+    const live = p.oid && nowMain.has(p.oid);
+    const fin = p.oid && all.find((o) => o.order_id === p.oid && AO_TERMINAL[o.order_status]);
+    if (live && !fin) { aoPending.splice(i, 1); continue; }
+    if (fin) { p.until = now + 400; p.status = AO_TERMINAL[fin.order_status]; changed = true; }
+    else if (p.done) { p.until = now + 400; p.status = p.done; changed = true; }
+    else if (now - p.t > 15000) aoPending.splice(i, 1);
+  }
+  const scopedPending = aoPending.filter((p) => aoScope === "ALL" || p.code === cur);
+  const ghosts = [...aoGhosts.entries()].filter(([, g]) => aoScope === "ALL" || g.row.code === cur);
+  const live = rows.filter((r) => !(aoGhosts.has(r.id) && !r.attached));
+  const n = live.length + scopedPending.filter((p) => !(p.until > 0)).length;
+  const title = el("ao-count");
+  if (title) title.textContent = String(n);
+  const html = scopedPending.map(aoPendingHtml).join("") + live.map((r) => aoRowHtml(r)).join("") + ghosts.map(([, g]) => aoRowHtml(g.row, g)).join("")
+    || `<div class="empty-tip">暂无活跃挂单</div>`;
+  if (box._html !== html) { box._html = html; box.innerHTML = html; }
+  clearTimeout(aoTimer);
+  if (aoGhosts.size || aoPending.some((p) => p.until > 0)) aoTimer = setTimeout(() => { renderWorkingOrders(); if (changed) { renderPositionsPanel(); renderOrdersPanel(); } }, 430);
+  else if (changed) { renderPositionsPanel(); renderOrdersPanel(); }
 }
 
 async function cancelWorking(key) {
@@ -4661,13 +4763,28 @@ async function cancelWorking(key) {
 
 function bindWorkingOrders() {
   const box = el("active-orders-list");
+  aoScopeApply();
+  el("ao-scope")?.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-s]");
+    if (!b) return;
+    aoScope = b.dataset.s === "CUR" ? "CUR" : "ALL";
+    try { localStorage.setItem(AO_SCOPE_KEY, aoScope); } catch { /* 无痕模式 */ }
+    aoScopeApply();
+    box._html = "";
+    renderWorkingOrders();
+  });
   box.addEventListener("mousedown", (e) => { workPressed = Boolean(e.target.closest("button")); });
   window.addEventListener("mouseup", () => {
     if (workPressed) setTimeout(() => { workPressed = false; renderWorkingOrders(); }, 0);
   });
   box.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-work], [data-be]");
-    if (!btn || btn.disabled) return;
+    if (!btn) {
+      const row = e.target.closest(".ao-row[data-code]");
+      if (row && row.dataset.code && row.dataset.code !== focusedCode()) switchFocusedContract(row.dataset.code);
+      return;
+    }
+    if (btn.disabled) return;
     workPressed = false;
     if (btn.dataset.be) {
       btn.disabled = true;
@@ -5681,7 +5798,7 @@ function bindEvents() {
       ...tpPayload(ex),
       sl_price: ex.slOn ? ex.slPrice : null,
     };
-    await apiPost("/api/place_order", payload);
+    await aoPost("/api/place_order", payload, code, ticketSide, ticketOrderType === "MARKET" ? "MARKET" : ticketOrderType === "STOP" ? "STOP" : "LIMIT", qty, ticketOrderType === "MARKET" ? 0 : inputPrice);
   });
 
   document.querySelectorAll("[data-side]").forEach((btn) => {
@@ -5696,12 +5813,14 @@ function bindEvents() {
       if (btn.dataset.side === "SELL" && sellBlocked(code)) return showLog(sellBlocked(code), true);
       if (riskBlocked(btn.dataset.side)) return;
       const qty = orderQty(code, btn.dataset.side);
-      await apiPost("/api/place_order", {
+      const qq = latestState.quotes?.[code] || {};
+      const refPx = { BID: qq.bid, ASK: qq.ask, MID: qq.mid }[String(btn.dataset.mode).replace("AGGRESSIVE_", "").replace(/^(BUY|SELL)$/, "")] || 0;
+      await aoPost("/api/place_order", {
         code,
         side: btn.dataset.side,
         qty,
         price_mode: btn.dataset.mode,
-      });
+      }, code, btn.dataset.side, "LIMIT", qty, Number(refPx) || 0);
     });
   });
 
